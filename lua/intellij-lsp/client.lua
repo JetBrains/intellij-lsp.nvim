@@ -519,6 +519,16 @@ function M.strip_lens_codicons(result)
   end
 end
 
+--- Decodes the HTML entities in a hover's markdown, which Neovim would show raw: the Java provider
+--- writes `x &ndash; The String to be printed.` for every parameter (NVIMLSP-17).
+--- @param result lsp.Hover|nil
+function M.decode_hover_entities(result)
+  local contents = type(result) == 'table' and result.contents
+  if type(contents) == 'table' and contents.kind == 'markdown' and type(contents.value) == 'string' then
+    contents.value = require('intellij-lsp.entities').decode_markdown(contents.value)
+  end
+end
+
 --- Drops repeated `fromRanges` from a call hierarchy result.
 ---
 --- For a method that overrides a chain of library methods (`OwnerRepository.findById` over Spring
@@ -545,6 +555,7 @@ local RESPONSE_FIXES = {
   ['textDocument/completion'] = M.fix_completion,
   ['textDocument/codeLens'] = M.strip_lens_codicons,
   ['codeLens/resolve'] = M.strip_lens_codicons,
+  ['textDocument/hover'] = M.decode_hover_entities,
   ['callHierarchy/incomingCalls'] = M.dedupe_call_ranges,
   ['callHierarchy/outgoingCalls'] = M.dedupe_call_ranges,
 }

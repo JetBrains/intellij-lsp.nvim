@@ -143,6 +143,15 @@ local hov = client:request_sync('textDocument/hover', {
 }, 30000, bufnr)
 check('hover returns content', hov and hov.result and hov.result.contents ~= nil)
 
+-- NVIMLSP-17: the JDK Javadoc for println(String) has `x &ndash; The String to be printed.`, which
+-- Neovim would show raw. Character 19 is the `p` of `println` on line 6.
+local hov_doc = client:request_sync('textDocument/hover', {
+  textDocument = vim.lsp.util.make_text_document_params(bufnr),
+  position = { line = 5, character = 19 },
+}, 30000, bufnr)
+local hov_md = vim.tbl_get(hov_doc or {}, 'result', 'contents', 'value') or ''
+check('hover decodes the Javadoc &ndash;', hov_md:find('\u{2013}', 1, true) ~= nil and not hov_md:find('&ndash;', 1, true), hov_md)
+
 -- document symbols
 local ds = client:request_sync('textDocument/documentSymbol', {
   textDocument = vim.lsp.util.make_text_document_params(bufnr),

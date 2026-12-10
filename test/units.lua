@@ -2980,19 +2980,58 @@ end)()
 -- vim.lsp.codelens call: a handler-table entry would never see those responses.
 local rf_replies = {
   ['textDocument/codeLens'] = { { range = {}, command = { title = '$(play) Run' } } },
-  ['textDocument/hover'] = { contents = '$(play) untouched' },
+  ['textDocument/signatureHelp'] = { signatures = { { label = '$(play) untouched' } } },
 }
 local rf_client = { handlers = {}, request = function(_, method, _, h) h(nil, rf_replies[method], {}) return true, 1 end }
 client.install_response_fixes(rf_client)
-local rf_lens, rf_hover
+local rf_lens, rf_other
 rf_client:request('textDocument/codeLens', {}, function(_, r) rf_lens = r end, 0)
-rf_client:request('textDocument/hover', {}, function(_, r) rf_hover = r end, 0)
+rf_client:request('textDocument/signatureHelp', {}, function(_, r) rf_other = r end, 0)
 check('lens codicons stripped on a caller callback', rf_lens and rf_lens[1].command.title == 'Run', vim.inspect(rf_lens))
 local function rng(l, a, b) return { start = { line = l, character = a }, ['end'] = { line = l, character = b } } end
 local calls = { { from = { name = 'f' }, fromRanges = { rng(66, 6, 35), rng(66, 6, 35), rng(70, 1, 2), rng(66, 6, 35) } } }
 client.dedupe_call_ranges(calls)
 check('call hierarchy keeps one row per call site', #calls[1].fromRanges == 2 and calls[1].fromRanges[2].start.line == 70, vim.inspect(calls[1].fromRanges))
-check('other methods pass through untouched', rf_hover and rf_hover.contents == '$(play) untouched', vim.inspect(rf_hover))
+check('other methods pass through untouched', rf_other and rf_other.signatures[1].label == '$(play) untouched', vim.inspect(rf_other))
+
+-- NVIMLSP-17: hover markdown keeps the server's HTML entities, and Neovim shows all but a few raw.
+;(function()
+local decode = require('intellij-lsp.entities').decode_markdown
+local reported = 'Prints a String.\n\n**Params:**\n`x` &ndash; The `String` to be printed.\n'
+check('the reported &ndash; is decoded', decode(reported) == 'Prints a String.\n\n**Params:**\n`x` \u{2013} The `String` to be printed.\n', decode(reported))
+check('named, decimal and hex references', decode('a&mdash;b &#8212; &#x2014; &eacute;') == 'a\u{2014}b \u{2014} \u{2014} \u{e9}', decode('a&mdash;b &#8212; &#x2014; &eacute;'))
+check('Lua keyword names (&and;, &not;)', decode('&and; &not;') == '\u{2227} \u{ac}', decode('&and; &not;'))
+local ascii = '&lt;T&gt; &amp; &quot; &#42;x&#42; &#96; &amp;ndash;'
+check('ASCII references stay, so markdown reads the same and nothing decodes twice', decode(ascii) == ascii, decode(ascii))
+local odd = '&bogus; &#0; &#xD800; &#150; &#x110000; &NDASH;'
+check('unknown names, C1 controls and invalid code points stay', decode(odd) == odd, decode(odd))
+local code = 'a `x &ndash; y` b &ndash; c ``k ` &ndash;`` d'
+check('code spans stay, prose between them is decoded', decode(code) == 'a `x &ndash; y` b \u{2013} c ``k ` &ndash;`` d', decode(code))
+check('a backtick run without a partner is text', decode('a ` b &ndash; c') == 'a ` b \u{2013} c', decode('a ` b &ndash; c'))
+check('a code span does not reach into the next paragraph', decode('a ` b\n\nc &ndash; ` d') == 'a ` b\n\nc \u{2013} ` d', decode('a ` b\n\nc &ndash; ` d'))
+local fenced = 'p &ndash;\n```java\nx &ndash; y\n``\n```\nq &ndash;\n~~~~\nz &ndash;\n~~~\n~~~~\nr &ndash;'
+check('fenced blocks stay, and close only on a long enough run of their own character',
+  decode(fenced) == 'p \u{2013}\n```java\nx &ndash; y\n``\n```\nq \u{2013}\n~~~~\nz &ndash;\n~~~\n~~~~\nr \u{2013}', decode(fenced))
+check('an indented ``` is not a fence', decode('    ```\na &ndash;') == '    ```\na \u{2013}', decode('    ```\na &ndash;'))
+
+-- Through the response fix, on a caller's own callback as `vim.lsp.buf.hover` passes.
+local replies = {
+  md = { contents = { kind = 'markdown', value = '`x` &ndash; y' } },
+  plain = { contents = { kind = 'plaintext', value = 'x &ndash; y' } },
+}
+local fake = { handlers = {}, request = function(_, _, params, h) h(nil, replies[params.which], {}) return true, 1 end }
+client.install_response_fixes(fake)
+local got = {}
+for _, which in ipairs({ 'md', 'plain' }) do
+  fake:request('textDocument/hover', { which = which }, function(_, r) got[which] = r end, 0)
+end
+check('hover markdown is decoded on a caller callback', got.md and got.md.contents.value == '`x` \u{2013} y', vim.inspect(got.md))
+check('plaintext hover is left as sent', got.plain and got.plain.contents.value == 'x &ndash; y', vim.inspect(got.plain))
+client.decode_hover_entities(nil)
+client.decode_hover_entities(vim.NIL)
+client.decode_hover_entities({ contents = vim.NIL })
+check('nil, vim.NIL and contents = vim.NIL pass through', true)
+end)()
 
 -- Debug panel labels: no doubled `:98` on a frame whose name already carries it, no `:0` on the
 -- hidden-frames placeholder, no leading spaces before the type of a value-less variable.
