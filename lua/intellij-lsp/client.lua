@@ -249,6 +249,24 @@ function M.capabilities()
   return caps
 end
 
+--- Whether the server pushes diagnostics to a client that sent these capabilities.
+---
+--- The server pushes `textDocument/publishDiagnostics` to a client that does not take
+--- `workspace/diagnostic/refresh`, because it has no other way to bring that client's diagnostics
+--- up to date after an index update. It still advertises `diagnosticProvider` to that client, and
+--- Neovim pulls from every server that does. So on Neovim 0.11, which has no refresh handler, every
+--- diagnostic came twice: once in the push namespace (`vim.lsp.intellij.1`) and once in the pull
+--- namespace (`vim.lsp.intellij.1.nil`). 0.12 takes the refresh, and the server only answers pulls.
+---
+--- The same test the server makes in `AnalyzerLspServer.kt`, on what was sent rather than on the
+--- Neovim version.
+--- @param caps lsp.ClientCapabilities
+--- @return boolean
+function M.server_pushes_diagnostics(caps)
+  return vim.tbl_get(caps, 'workspace', 'diagnostics', 'refreshSupport') ~= true
+    and vim.tbl_get(caps, 'textDocument', 'publishDiagnostics') ~= nil
+end
+
 --- Inlay hint options, answered over `workspace/configuration`.
 ---
 --- This table is what makes inlay hints appear at all, and its absence is not a soft failure.
@@ -931,6 +949,12 @@ function M.config(root_dir, cfg, consent)
       local experimental = vim.tbl_get(result or {}, 'capabilities', 'experimental')
       if experimental and experimental.indexDir then
         client.config.index_dir = experimental.indexDir
+      end
+
+      -- One source of diagnostics: where the server pushes them (0.11), keep Neovim from also
+      -- pulling, or each one shows twice. Here, because Neovim decides to pull when a buffer attaches.
+      if client.server_capabilities and M.server_pushes_diagnostics(client.capabilities) then
+        client.server_capabilities.diagnosticProvider = nil
       end
 
       -- Before any buffer attaches, so the first `didOpen` is already on the ledger.

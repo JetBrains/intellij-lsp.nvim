@@ -5253,5 +5253,94 @@ end)()
   package.loaded['intellij-lsp.run'], package.loaded['intellij-lsp.debug'] = saved.run, saved.debug
 end)()
 
+-- ---------------------------------------------------------------------------
+-- Diagnostics from one source (NVIMLSP-11)
+-- ---------------------------------------------------------------------------
+-- The server pushes to a client without `workspace/diagnostic/refresh` (Neovim 0.11) yet advertises
+-- `diagnosticProvider` to it all the same, and Neovim pulls from any server that does: every
+-- diagnostic showed twice, once per namespace.
+local PUBLISH = { publishDiagnostics = {} }
+check('diagnostics: pushed to a client without refresh support (0.11)',
+  client.server_pushes_diagnostics({ textDocument = PUBLISH }))
+check('diagnostics: not pushed to a client with refresh support (0.12)',
+  not client.server_pushes_diagnostics({ workspace = { diagnostics = { refreshSupport = true } }, textDocument = PUBLISH }))
+check('diagnostics: not pushed to a client that takes no pushes',
+  not client.server_pushes_diagnostics({}))
+-- Advertising refresh where Neovim cannot handle it would leave the diagnostics stale instead.
+check('diagnostics: refresh is advertised exactly where Neovim handles it',
+  client.server_pushes_diagnostics(client.capabilities()) == (vim.lsp.handlers['workspace/diagnostic/refresh'] == nil))
+
+--- Advertises pull diagnostics and records every pull.
+local function pull_server(pulls)
+  return function(dispatch)
+    local id = 0
+    return {
+      request = function(method, params, callback)
+        id = id + 1
+        if method == 'initialize' then
+          callback(nil, { capabilities = {
+            textDocumentSync = 2,
+            diagnosticProvider = { interFileDependencies = true, workspaceDiagnostics = false },
+          } })
+        elseif method == 'textDocument/diagnostic' then
+          pulls[#pulls + 1] = params.textDocument.uri
+          vim.schedule(function() callback(nil, { kind = 'full', items = {} }) end)
+        elseif method == 'shutdown' then
+          callback(nil, nil)
+        end
+        return true, id
+      end,
+      notify = function(method)
+        if method == 'exit' then dispatch.on_exit(0, 0) end
+        return true
+      end,
+      is_closing = function() return false end,
+      terminate = function() end,
+    }
+  end
+end
+
+--- Starts a client with refresh support on or off, edits its buffer, and returns the client and
+--- the pulls it made. The edit matters: 0.11 starts pulling on the first `didChange`, not on open,
+--- which is why the report says "after editing".
+local function pulls_after_edit(refresh)
+  local root = fixture({ 'pom.xml', 'src/main/java/A.java' })
+  vim.fn.writefile({ 'class A {}' }, root .. '/src/main/java/A.java')
+  vim.cmd.edit(root .. '/src/main/java/A.java')
+  local buf = vim.api.nvim_get_current_buf()
+  local pulls = {}
+  local cfg = vim.tbl_extend('force', client.config(root, {}), {
+    name = 'faux-intellij-diagnostics',
+    cmd = pull_server(pulls),
+    capabilities = vim.tbl_deep_extend('force', client.capabilities(),
+      { workspace = { diagnostics = { refreshSupport = refresh } } }),
+  })
+  local id = vim.lsp.start(cfg, { bufnr = buf })
+  local c = id and vim.lsp.get_client_by_id(id)
+  vim.wait(2000, function() return c and c.initialized end)
+  vim.api.nvim_buf_set_lines(buf, 0, 0, false, { '// edited' })
+  -- Long enough for the didChange debounce and the pull it triggers.
+  vim.wait(refresh and 2000 or 1000, function() return #pulls > 0 end)
+  return c, pulls, function()
+    vim.lsp.stop_client(id, true)
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end
+end
+
+local pulling, pulled, stop_pulling = pulls_after_edit(true)
+check('diagnostics: a client with refresh support starts', pulling and pulling.initialized)
+-- The control: without it, no pulls below could just mean the stub never gets asked.
+check('diagnostics: a client with refresh support keeps pulling', #pulled > 0, vim.inspect(pulled))
+check('diagnostics: ...and keeps the server\'s diagnosticProvider',
+  pulling and pulling.server_capabilities.diagnosticProvider ~= nil)
+stop_pulling()
+
+local pushed_to, pulled_anyway, stop_pushed = pulls_after_edit(false)
+check('diagnostics: a client without refresh support starts', pushed_to and pushed_to.initialized)
+check('diagnostics: a client the server pushes to never pulls', #pulled_anyway == 0, vim.inspect(pulled_anyway))
+check('diagnostics: ...because it no longer sees the server\'s diagnosticProvider',
+  pushed_to and not pushed_to:supports_method('textDocument/diagnostic'))
+stop_pushed()
+
 print(failures == 0 and '\nALL UNIT CHECKS PASSED' or ('\n' .. failures .. ' UNIT CHECK(S) FAILED'))
 vim.cmd(failures == 0 and 'qa!' or 'cq!')
