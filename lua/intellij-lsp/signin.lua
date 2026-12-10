@@ -176,14 +176,41 @@ vim.api.nvim_create_autocmd('User', {
   end,
 })
 
---- `window/showDocument`: external pages go to `M.show_page`, everything else to Neovim's handler.
+--- Leaves the Insert-mode cursor after the last character when `showDocument` selected the end of
+--- the line.
+---
+--- A Kotlin completion ends with the server's `showDocument` selecting the position after the
+--- inserted word. Neovim's handler sets the cursor there and then runs `normal! zv`, which, being a
+--- Normal-mode command, clamps the cursor onto the last character. 0.12 follows up with `<End>`;
+--- 0.11 leaves the cursor before the final letter, so the next key lands inside the word
+--- (NVIMLSP-12). Setting the cursor here is idempotent with 0.12's `<End>`.
+--- @param params lsp.ShowDocumentParams
+--- @param ctx lsp.HandlerContext
+function M._insert_at_eol(params, ctx)
+  local sel = params and params.selection
+  if not sel or vim.api.nvim_get_mode().mode ~= 'i' then return end
+  local bufnr = vim.api.nvim_get_current_buf()
+  if vim.uri_to_bufnr(params.uri) ~= bufnr then return end
+  local row = sel.start.line
+  local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1]
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  if not line or cursor[1] ~= row + 1 or cursor[2] >= #line then return end
+  local client = vim.lsp.get_client_by_id(ctx.client_id)
+  local col = vim.str_byteindex(line, client and client.offset_encoding or 'utf-16', sel.start.character, false)
+  if col >= #line then vim.api.nvim_win_set_cursor(0, { row + 1, #line }) end
+end
+
+--- `window/showDocument`: external pages go to `M.show_page`, everything else to Neovim's handler,
+--- with the Insert-mode cursor kept at the end of the line (`M._insert_at_eol`).
 --- @type lsp.Handler
 function M.show_document(err, params, ctx, config)
   if params and params.external then
     M.show_page(params.uri, ctx.client_id)
     return { success = true }
   end
-  return vim.lsp.handlers['window/showDocument'](err, params, ctx, config)
+  local result = vim.lsp.handlers['window/showDocument'](err, params, ctx, config)
+  M._insert_at_eol(params, ctx)
+  return result
 end
 
 --- Handlers to merge into the client's own.

@@ -473,6 +473,40 @@ function M.rebase_as_is_indent(result, bufnr)
   end
 end
 
+--- Turns every insert/replace edit in a completion result into a plain edit over its insert range.
+---
+--- The server sends each Kotlin item as an `InsertReplaceEdit` with an empty `newText` at the
+--- cursor, and leaves the real insertion to its `jetbrains.kotlin.completion.apply` command. It does
+--- so even to Neovim 0.11, which does not advertise `insertReplaceSupport` and reads only
+--- `textEdit.range` to place the menu. Finding no range, 0.11 started the completion at the
+--- beginning of the typed word, so accepting the empty word deleted that word. The command then
+--- replaced the prefix length it remembered, ending at the cursor, which by then covered the
+--- previous line's newline and the indent: `greet` and Enter gave `println(message)greeter`
+--- (NVIMLSP-12).
+---
+--- The insert range is the one LSP gives a client without replace support, and the only one 0.12
+--- reads, so nothing changes on 0.12.
+--- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
+function M.use_insert_ranges(result)
+  if type(result) ~= 'table' then return end
+  local items = result.items or result
+  if type(items) ~= 'table' then return end
+  for _, item in ipairs(items) do
+    local edit = type(item) == 'table' and item.textEdit
+    if type(edit) == 'table' and edit.insert and not edit.range then
+      edit.range, edit.insert, edit.replace = edit.insert, nil, nil
+    end
+  end
+end
+
+--- Every fix a completion result needs, in order: `rebase_as_is_indent` reads `range`.
+--- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
+--- @param bufnr integer
+function M.fix_completion(result, bufnr)
+  M.use_insert_ranges(result)
+  M.rebase_as_is_indent(result, bufnr)
+end
+
 --- Strips VS Code's codicon markup (`$(play) Run`) from every lens title in a codeLens result.
 --- @param result lsp.CodeLens[]|lsp.CodeLens|nil
 function M.strip_lens_codicons(result)
@@ -508,7 +542,7 @@ end
 
 --- Responses rewritten before Neovim sees them, by method.
 local RESPONSE_FIXES = {
-  ['textDocument/completion'] = M.rebase_as_is_indent,
+  ['textDocument/completion'] = M.fix_completion,
   ['textDocument/codeLens'] = M.strip_lens_codicons,
   ['codeLens/resolve'] = M.strip_lens_codicons,
   ['callHierarchy/incomingCalls'] = M.dedupe_call_ranges,

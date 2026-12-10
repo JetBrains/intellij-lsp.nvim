@@ -2939,6 +2939,43 @@ local ai_default = { itemDefaults = { insertTextMode = 1 }, items = { ai_item(ni
 client.rebase_as_is_indent(ai_default, ai_buf)
 check('asIs from itemDefaults counts', ai_default.items[1].textEdit.newText == 'x\n\ty', ai_default.items[1].textEdit.newText)
 
+-- NVIMLSP-12: a Kotlin item is an empty insert/replace edit at the cursor, applied by a command.
+-- Neovim 0.11 reads only `range`, so without one it started the menu at the word and accepting the
+-- empty word deleted `greet` before the command ran.
+-- A function of its own: the main chunk is at Lua's limit of 200 locals.
+;(function()
+local function kt_item(char)
+  local at = { start = { line = 6, character = char }, ['end'] = { line = 6, character = char } }
+  return {
+    label = 'greeter', textEdit = { newText = '', insert = at, replace = vim.deepcopy(at) },
+    command = { title = 'Apply Completion', command = 'jetbrains.kotlin.completion.apply', arguments = { 1 } },
+  }
+end
+local ir_result = { isIncomplete = true, items = { kt_item(9), { label = 'plain', textEdit = { newText = 'x', range = { start = { line = 6, character = 4 }, ['end'] = { line = 6, character = 9 } } } } } }
+client.fix_completion(ir_result, ai_buf)
+local ir_edit = ir_result.items[1].textEdit
+check('insert/replace edit becomes a range edit over the insert range',
+  ir_edit.range and ir_edit.range.start.character == 9 and ir_edit.insert == nil and ir_edit.replace == nil, vim.inspect(ir_edit))
+check('a range edit is left alone', ir_result.items[2].textEdit.range.start.character == 4, vim.inspect(ir_result.items[2].textEdit))
+local ir_list = { kt_item(9) }
+client.use_insert_ranges(ir_list)
+check('a bare item list is converted too', ir_list[1].textEdit.range ~= nil, vim.inspect(ir_list[1].textEdit))
+client.use_insert_ranges(nil)
+client.use_insert_ranges(vim.NIL)
+client.use_insert_ranges({ items = vim.NIL })
+check('nil, vim.NIL and items = vim.NIL pass through', true)
+-- The decisive check, against this Neovim's own conversion: the menu starts at the server's
+-- column 9, after `greet`, not at the word start 4. Private API, so skipped if it ever moves.
+if vim.lsp.completion and vim.lsp.completion._convert_results then
+  local fixed = { isIncomplete = true, items = { kt_item(9) } }
+  client.fix_completion(fixed, ai_buf)
+  local _, boundary = vim.lsp.completion._convert_results('    greet', 6, 9, 1, 4, nil, fixed, 'utf-16')
+  check('Neovim starts the completion where the server put the edit', boundary == 9, tostring(boundary))
+else
+  print('skip Neovim start column check: vim.lsp.completion._convert_results is gone')
+end
+end)()
+
 -- The response fixes run on callers' own callbacks, which is how vim.lsp.completion and 0.12's
 -- vim.lsp.codelens call: a handler-table entry would never see those responses.
 local rf_replies = {
@@ -3770,6 +3807,31 @@ local delegated
 vim.lsp.handlers['window/showDocument'] = function(_, params) delegated = params return { success = true } end
 signin.show_document(nil, { uri = 'file:///tmp/A.java' }, { client_id = 9301 })
 check('page: a file goes to the default handler, no float', delegated and delegated.uri == 'file:///tmp/A.java' and float_text() == nil)
+
+-- NVIMLSP-12: after a Kotlin completion the server selects the end of the word. The stand-in
+-- handler does what 0.11's does: its `normal! zv` clamps the cursor onto the last character.
+local eol_buf = vim.api.nvim_create_buf(true, false)
+vim.api.nvim_buf_set_name(eol_buf, vim.fn.tempname() .. '-Eol.kt')
+vim.api.nvim_set_current_buf(eol_buf)
+vim.api.nvim_buf_set_lines(eol_buf, 0, -1, false, { 'fun main() {', '    greeter', '}' })
+vim.lsp.handlers['window/showDocument'] = function(_, p)
+  local line = vim.api.nvim_buf_get_lines(0, p.selection.start.line, p.selection.start.line + 1, false)[1]
+  vim.api.nvim_win_set_cursor(0, { p.selection.start.line + 1, math.min(p.selection.start.character, #line - 1) })
+  return { success = true }
+end
+local eol_at = {}
+_G._units_eol = function(char)
+  local pos = { line = 1, character = char }
+  signin.show_document(nil, { uri = vim.uri_from_bufnr(eol_buf), selection = { start = pos, ['end'] = pos } }, { client_id = 9301 })
+  eol_at[#eol_at + 1] = vim.api.nvim_win_get_cursor(0)[2]
+  return ''
+end
+vim.api.nvim_win_set_cursor(0, { 2, 0 })
+vim.api.nvim_feedkeys(vim.keycode('A<C-r>=v:lua._units_eol(11)<CR><C-r>=v:lua._units_eol(6)<CR><Esc>'), 'tx', false)
+check('showDocument at the end of the line leaves the Insert cursor after the word', eol_at[1] == 11, vim.inspect(eol_at))
+check('showDocument inside the line is left where the handler put it', eol_at[2] == 6, vim.inspect(eol_at))
+vim.api.nvim_buf_delete(eol_buf, { force = true })
+_G._units_eol = nil
 vim.lsp.handlers['window/showDocument'] = orig.default
 
 -- With the sign-in under way: a fake server that opens the page and then waits, or replies.
