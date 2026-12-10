@@ -213,6 +213,7 @@ local generation = 0
 --- @class DebugPanelState
 --- @field session dap.Session|nil the session the panel is showing
 --- @field frame dap.StackFrame|nil the frame locals/watches are evaluated against; nil while running
+--- @field ended boolean `session` has closed; shown as ended until a stop or `M.open()` picks a new one
 --- @field expanded table<string, boolean> name path -> open/closed
 --- @field watches string[] expressions, in display order
 --- @field root_buf integer|nil the left-hand call-stack + locals + watches buffer
@@ -229,6 +230,7 @@ local function ensure_panel()
   if panel then return end
   panel = {
     session = nil,
+    ended = false,
     frame = nil,
     frames = nil,
     locals = nil,
@@ -245,6 +247,10 @@ end
 
 --- Render placeholder for a value not yet fetched from the adapter.
 local PENDING = 'Collecting data…'
+
+--- Render text for locals and watch values once the session has ended: nothing is left to fetch
+--- them from. IntelliJ's own tree says "Variables are not available" here.
+local NOT_AVAILABLE = '(not available)'
 
 --- The server silently caps children at 100 with no signal that the list was cut, so a list that
 --- lands on exactly that count is hedged rather than trusted. See README "Scope".
@@ -467,7 +473,7 @@ function M._render()
       if is_current then current_frame_line = #lines end
     end
   else
-    table.insert(lines, '  (running)')
+    table.insert(lines, panel.ended and '  (session ended)' or '  (running)')
     table.insert(rows, { kind = 'note' })
   end
 
@@ -482,6 +488,9 @@ function M._render()
     for _, v in ipairs(panel.locals) do
       render_variable(lines, rows, hls, v.name, 'locals.' .. v.name, v.value_text, v.variables_reference, 1)
     end
+  elseif panel.ended then
+    table.insert(lines, '  ' .. NOT_AVAILABLE)
+    table.insert(rows, { kind = 'note' })
   else
     table.insert(lines, '  ' .. PENDING)
     table.insert(rows, { kind = 'pending' })
@@ -499,7 +508,7 @@ function M._render()
     local w = panel.watch_results[expr]
     local name_path = 'watch.' .. expr
     if not w then
-      local text = panel.frame and PENDING or '(paused)'
+      local text = panel.frame and PENDING or panel.ended and NOT_AVAILABLE or '(paused)'
       table.insert(lines, ('  %s = %s'):format(expr, text))
       table.insert(rows, { kind = 'watch', expr = expr })
       local row = #lines - 1
@@ -655,18 +664,7 @@ end
 --- own view of the tree, not the program's) and watch expressions (only their values go stale).
 --- Re-renders through the normal path rather than a separate "cleared" view -- see README "A resume
 --- must not blank the watch list".
---- Whether an event concerns the session the panel follows: one of this plugin's, and once the panel
---- shows a stop, that very session.
---- @param session dap.Session|nil
---- @return boolean
-local function followed(session)
-  if not require('intellij-lsp.run').owns(session) then return false end
-  return not (panel and panel.session) or panel.session == session
-end
-
---- @param session dap.Session
-local function on_continued(session)
-  if not followed(session) then return end
+local function drop_stop_data()
   generation = generation + 1
   clear_frame_preview()
   if not panel then return end
@@ -676,6 +674,50 @@ local function on_continued(session)
     panel.watch_results[expr] = nil
   end
   M._render()
+end
+
+--- Whether an event concerns the session the panel follows: one of this plugin's, and once the panel
+--- shows a stop, that very session. None does once that session has ended; the next stop, or
+--- reopening the panel, picks a session up again.
+--- @param session dap.Session|nil
+--- @return boolean
+local function followed(session)
+  if not require('intellij-lsp.run').owns(session) then return false end
+  if panel and panel.ended then return false end
+  return not (panel and panel.session) or panel.session == session
+end
+
+--- @param session dap.Session
+local function on_continued(session)
+  if not followed(session) then return end
+  drop_stop_data()
+end
+
+--- The followed session has closed. Not `on_continued`, which `event_terminated` was once wired
+--- to: that renders a running program, "(running)" over "Collecting data…", for a JVM that is gone
+--- (NVIMLSP-13).
+--- @param session dap.Session
+local function on_ended(session)
+  if not panel or panel.session ~= session then return end
+  panel.ended = true
+  drop_stop_data()
+end
+
+--- Makes `session` the one the panel shows, and has its end reach `on_ended`.
+---
+--- Through the session's own `on_close` rather than the `terminated` event: nvim-dap closes a
+--- session on several routes -- the `terminate` response for Stop, `disconnect`, the adapter
+--- exiting -- and only one of them is a `terminated` event. `on_close` runs on every one, from the
+--- luv loop, hence the schedule.
+--- @param session dap.Session|nil
+local function follow(session)
+  panel.session = session
+  panel.ended = false
+  if session and session.on_close then
+    session.on_close['intellij-lsp.debug'] = function(s)
+      vim.schedule(function() on_ended(s) end)
+    end
+  end
 end
 
 --- Requests the stopped thread's own stack trace and only then fetches locals/watches.
@@ -711,7 +753,7 @@ local function on_stopped(session, body)
   if not require('intellij-lsp.run').owns(session) then return end
   generation = generation + 1
   ensure_panel()
-  panel.session = session
+  follow(session)
   panel.frame = nil
   panel.frames = nil
   panel.children_by_path = {}
@@ -756,7 +798,7 @@ local function ensure_listeners()
   listeners_registered = true
   dap.listeners.after.event_stopped['intellij-lsp.debug'] = on_stopped
   dap.listeners.after.event_continued['intellij-lsp.debug'] = on_continued
-  dap.listeners.after.event_terminated['intellij-lsp.debug'] = on_continued
+  -- No `event_terminated`: a session's end reaches the panel through `follow`'s `on_close`.
   dap.listeners.after.event_invalidated['intellij-lsp.debug'] = on_invalidated
 end
 
@@ -860,6 +902,12 @@ local function preview_frame_later()
   end))
 end
 
+--- Why an evaluation has no frame to run in: the session ended, or it is running.
+local function warn_no_frame()
+  vim.notify(panel and panel.ended and 'IntelliJ LSP: the debug session has ended.'
+    or 'IntelliJ LSP: the program is running, not suspended.', vim.log.levels.WARN)
+end
+
 local function prompt_evaluate()
   local session = panel and panel.session
   local frame = panel and panel.frame
@@ -867,7 +915,7 @@ local function prompt_evaluate()
   local expr = vim.fn.input('Evaluate: ')
   if expr == '' then return end
   if not frame then
-    vim.notify('IntelliJ LSP: the program is running, not suspended.', vim.log.levels.WARN)
+    warn_no_frame()
     return
   end
   session:request('evaluate', { expression = expr, frameId = frame.id, context = 'repl' }, function(err, resp)
@@ -918,7 +966,7 @@ function M.evaluate_at_cursor()
   end
   local frame = panel.frame
   if not frame then
-    vim.notify('IntelliJ LSP: the program is running, not suspended.', vim.log.levels.WARN)
+    warn_no_frame()
     return
   end
   session:request('evaluate', { expression = expr, frameId = frame.id, context = 'repl' }, function(err, resp)
@@ -952,7 +1000,9 @@ end
 function M.open()
   ensure_panel()
   local ok, dap = pcall(require, 'dap')
-  if ok then panel.session = dap.session() end
+  -- An ended session stays on screen until there is another to show: reopening the panel after
+  -- the end must not bring "(running)" back.
+  if ok and (dap.session() or not panel.ended) then follow(dap.session()) end
 
   local win = ensure_root_win()
   local buf = panel.root_buf
