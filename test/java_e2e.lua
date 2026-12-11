@@ -105,7 +105,11 @@ check('hoverProvider', sc.hoverProvider ~= nil)
 check('documentSymbolProvider', sc.documentSymbolProvider ~= nil)
 check('workspaceSymbolProvider', sc.workspaceSymbolProvider ~= nil)
 check('completionProvider', sc.completionProvider ~= nil)
-check('diagnosticProvider', sc.diagnosticProvider ~= nil)
+-- Where the server pushes diagnostics (Neovim 0.11), the plugin drops the capability so that Neovim
+-- does not also pull them, which showed every diagnostic twice (NVIMLSP-11).
+local pushes = require('intellij-lsp.client').server_pushes_diagnostics(client.capabilities)
+check('diagnosticProvider, unless the server pushes', (sc.diagnosticProvider ~= nil) == not pushes,
+  'pushes=' .. tostring(pushes) .. ' provider=' .. tostring(sc.diagnosticProvider ~= nil))
 check('indexDir reported', client.config.index_dir ~= nil, client.config.index_dir)
 -- Not checks: what this bundle advertises, for the notes the unit tests cannot know.
 note('executeCommandProvider.commands: ' .. vim.inspect(vim.tbl_get(sc, 'executeCommandProvider', 'commands')))

@@ -1887,13 +1887,18 @@ status.reset(CID)
 check('reset clears the client', status.get(CID) == nil)
 
 -- The in-place message. Reusing the id is what keeps ten reports a second on one line instead of
--- scrolling the message area; without it the hit-enter prompt would fire constantly.
-local pm = { kind = 'progress', source = 'intellij-lsp', title = 'IntelliJ LSP', status = 'running' }
-local first = vim.api.nvim_echo({ { 'Importing: Maven' } }, false, pm)
-check('nvim_echo returns a message id', type(first) == 'number', type(first))
-pm.id = first
-local second = vim.api.nvim_echo({ { 'Indexing' } }, false, pm)
-check('passing the id back reuses the message', second == first, tostring(second))
+-- scrolling the message area; without it the hit-enter prompt would fire constantly. This checks
+-- Neovim itself, so it runs only where the API exists; the 0.11 fallback has its own block below.
+if status._progress_messages then
+  local pm = { kind = 'progress', source = 'intellij-lsp', title = 'IntelliJ LSP', status = 'running' }
+  local first = vim.api.nvim_echo({ { 'Importing: Maven' } }, false, pm)
+  check('nvim_echo returns a message id', type(first) == 'number', type(first))
+  pm.id = first
+  local second = vim.api.nvim_echo({ { 'Indexing' } }, false, pm)
+  check('passing the id back reuses the message', second == first, tostring(second))
+else
+  print('skip nvim_echo progress message checks: this Neovim has no in-place messages')
+end
 
 -- Regression: the server re-runs a short `Indexing` begin/end on every file event after the initial
 -- flush -- it watches the project root's ancestors, so a shell writing ~/.zsh_history is enough --
@@ -1904,6 +1909,9 @@ do
   local progress_mod = require('intellij-lsp.progress')
   local SID = 4343
   local real_get, real_echo, real_notify = vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify
+  -- The 0.12 path, which the stubbed nvim_echo lets any Neovim run.
+  local real_flag = status._progress_messages
+  status._progress_messages = true
   local echoes = {}
   vim.lsp.get_client_by_id = function(id) return id == SID and { name = client.NAME } or nil end
   vim.api.nvim_echo = function(chunks, _, opts)
@@ -1938,6 +1946,7 @@ do
   status.reset(SID)
   progress_mod.reset(SID)
   vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
+  status._progress_messages = real_flag
 end
 
 -- Regression: a server without a license parks right after loading the workspace model and sends no
@@ -1948,6 +1957,9 @@ do
   local licensing = require('intellij-lsp.licensing')
   local SID = 4345
   local real_get, real_echo, real_notify = vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify
+  -- The 0.12 path, which the stubbed nvim_echo lets any Neovim run.
+  local real_flag = status._progress_messages
+  status._progress_messages = true
   local echoes = {}
   vim.lsp.get_client_by_id = function(id) return id == SID and { name = client.NAME } or nil end
   vim.api.nvim_echo = function(chunks, _, opts)
@@ -1985,6 +1997,7 @@ do
   status.reset(SID)
   licensing.reset(SID)
   vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
+  status._progress_messages = real_flag
 end
 
 -- The server reports nothing until it reads `initialize`, which on a slow VM or a cold disk is 5-10
@@ -1992,6 +2005,9 @@ end
 do
   local SID = 4346
   local real_get, real_echo, real_notify = vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify
+  -- The 0.12 path, which the stubbed nvim_echo lets any Neovim run.
+  local real_flag = status._progress_messages
+  status._progress_messages = true
   local echoes = {}
   local fake = { name = client.NAME, initialized = false }
   vim.lsp.get_client_by_id = function(id) return id == SID and fake or nil end
@@ -2035,6 +2051,7 @@ do
   status.teardown_autocmds()
   status.reset(SID)
   vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
+  status._progress_messages = real_flag
 end
 
 -- Neovim 0.11: `nvim_echo` rejects `kind = 'progress'` ("invalid key: kind"), and the pcall around it
@@ -4675,8 +4692,9 @@ do
   -- After activation: lenses and hints are asked for again, once features come back.
   local refreshed = {}
   local orig_handlers, orig_get = {}, vim.lsp.get_client_by_id
-  for _, m in ipairs({ 'workspace/diagnostic/refresh', 'workspace/semanticTokens/refresh', 'workspace/codeLens/refresh',
-    'workspace/inlayHint/refresh' }) do
+  local refresh_methods = { 'workspace/diagnostic/refresh', 'workspace/semanticTokens/refresh', 'workspace/codeLens/refresh',
+    'workspace/inlayHint/refresh' }
+  for _, m in ipairs(refresh_methods) do
     orig_handlers[m] = vim.lsp.handlers[m]
     vim.lsp.handlers[m] = function(_, _, ctx) table.insert(refreshed, m .. '@' .. ctx.client_id) end
   end
@@ -4696,7 +4714,8 @@ do
   check('quiet: licensed again, errors pass', res.err ~= nil, vim.inspect(res))
   res = ask('textDocument/references')
   check('quiet: licensed again, references get their error', res.err ~= nil, vim.inspect(res))
-  for m, h in pairs(orig_handlers) do vim.lsp.handlers[m] = h end
+  -- By name: 0.11 has no diagnostic refresh handler, and a nil original leaves no key to restore from.
+  for _, m in ipairs(refresh_methods) do vim.lsp.handlers[m] = orig_handlers[m] end
   vim.lsp.get_client_by_id = orig_get
   licensing.reset(9510)
 end
