@@ -637,6 +637,30 @@ function M.install_response_fixes(client)
   end
 end
 
+--- Answers, with no result, a completion request that this client could not send because it has
+--- stopped.
+---
+--- Neovim's completion keeps, per buffer, the clients it was enabled for, asks each one, and opens
+--- the menu once every one has answered. 0.11 never drops a client that detaches, so after
+--- `:IntellijLspRestart` it asked the stopped client as well as the new one. A stopped client sends
+--- nothing and so answers nothing, and no menu opened in a buffer that was open before the restart,
+--- though the new server's reply was in (NVIMLSP-19). `<C-x><C-o>` asks only the attached clients.
+---
+--- 0.12 drops a client from that list when it detaches. Doing that from here would make 0.11 fail
+--- with "invalid client ID" the next time the file is reloaded from disk, as 0.12.6 does: the reload
+--- hook enables the buffer's first client again, and that one is gone.
+--- @param client vim.lsp.Client
+function M.answer_completion_when_stopped(client)
+  local orig_request = client.request
+  client.request = function(self, method, params, handler, bufnr, ...)
+    local sent, id = orig_request(self, method, params, handler, bufnr, ...)
+    if not sent and method == 'textDocument/completion' and handler then
+      handler(nil, nil, { method = method, client_id = self.id, bufnr = bufnr, params = params })
+    end
+    return sent, id
+  end
+end
+
 --- Makes the completion menu filter dotted candidates the way this server expects.
 ---
 --- Neovim derives the typed prefix with `\k*$`, and `.` is not in `iskeyword`, so on
@@ -1064,6 +1088,8 @@ function M.config(root_dir, cfg, consent)
       -- codicon markup, which Neovim renders literally. Stripped in the response rather than at
       -- display time, because `vim.lsp.codelens` owns the rendering and offers no hook into it.
       M.install_response_fixes(client)
+      -- After a restart, Neovim 0.11 still waits for this client's completion (NVIMLSP-19).
+      M.answer_completion_when_stopped(client)
       -- Kotlin signature help is empty after an argument in a call with no `)` yet (NVIMLSP-18).
       require('intellij-lsp.editor').install_signature_retry(client)
       -- A parked (unlicensed) server refuses every feature request; keep that out of the editor.

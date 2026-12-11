@@ -11,6 +11,8 @@
 -- the empty word was placed at the start of `greet` and accepting it deleted `greet` before the
 -- server's command inserted `greeter` at the remembered spot. The line vanished and `greeter` landed
 -- on the line above. The Java checks are worth running on both: each failed them in its own way.
+-- The last checks restart the server and type in both files again (NVIMLSP-19), which only 0.11
+-- failed.
 --
 -- Same layout as kotlin_e2e.lua: Kotlin sources under src/main/java, so a bare pom resolves them.
 -- Absolute: the driven Neovim runs in the project directory, where a relative path finds nothing.
@@ -253,5 +255,38 @@ for run = 1, RUNS do
   vim.wait(500)
 end
 
+-- NVIMLSP-19: after :IntellijLspRestart, 0.11 went on asking the stopped client of each buffer
+-- that was open before it, and waited for its answer, so typing opened no menu there. No :e! from
+-- here on: it detaches the buffer from every client, which hid the bug.
 lua('vim.cmd("edit!")')
+local old_id = lua('return vim.lsp.get_clients({ bufnr = 0, name = "intellij" })[1].id')
+lua('vim.cmd("IntellijLspRestart")')
+check('restart: a new client attached to the Java file', vim.wait(120000, function()
+  return lua('local c = vim.lsp.get_clients({ bufnr = 0, name = "intellij" })[1]; return c ~= nil and c.id ~= ...', old_id)
+end, 500))
+check('restart: server ready again', vim.wait(900000, function()
+  return lua([[
+    local c = vim.lsp.get_clients({ bufnr = 0, name = 'intellij' })[1]
+    return c ~= nil and c.id ~= ... and require('intellij-lsp.progress').is_ready(c.id)
+  ]], old_id)
+end, 1000))
+vim.wait(3000)
+
+local function menu_after_restart(file, row, text)
+  lua('vim.cmd.buffer(vim.fn.bufnr(...))', file)
+  vim.wait(500)
+  lua('vim.api.nvim_win_set_cursor(0, { ' .. row .. ', 0 })')
+  rpc('nvim_input', 'o')
+  vim.wait(200)
+  type_slowly(text, 150)
+  local menu = vim.wait(15000, function() return lua('return vim.fn.pumvisible() == 1') end, 20)
+  rpc('nvim_input', '<Esc>u')
+  vim.wait(500)
+  return menu
+end
+check('restart: typing prefix. opens the menu in the Java file',
+  menu_after_restart(PROJECT .. '/src/main/java/smoke/MinRepro.java', 6, 'prefix.'))
+check('restart: typing greeter. opens the menu in the Kotlin file',
+  menu_after_restart(PROJECT .. '/src/main/java/com/example/Main.kt', 6, 'greeter.'))
+
 finish()

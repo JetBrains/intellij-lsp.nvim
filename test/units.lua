@@ -994,6 +994,84 @@ else
 end
 
 -- ---------------------------------------------------------------------------
+-- Completion after a restart (NVIMLSP-19)
+-- ---------------------------------------------------------------------------
+-- Neovim 0.11 kept asking the stopped client of a buffer that was open before :IntellijLspRestart,
+-- and waited for its answer before opening the menu, so no menu opened. Through the real on_init
+-- and on_attach, and a graceful stop, since a forced one leaves this faux server running. Once it
+-- has exited it sends nothing, as a real client does over its closed pipe.
+do
+  local function restart_server(dispatch)
+    local next_id = 0
+    local exited = false
+    return {
+      request = function(method, _, callback, notify_reply)
+        if exited then return false end
+        next_id = next_id + 1
+        local id = next_id
+        local function reply(result)
+          if notify_reply then notify_reply(id) end
+          callback(nil, result, id)
+        end
+        if method == 'initialize' then
+          reply({ capabilities = { completionProvider = { triggerCharacters = { '.' } } } })
+        elseif method == 'textDocument/completion' then
+          reply({ isIncomplete = false, items = { { label = 'greet' } } })
+        elseif method == 'shutdown' then
+          reply(nil)
+        end
+        return true, id
+      end,
+      notify = function(method)
+        if exited then return false end
+        if method == 'exit' then
+          exited = true
+          dispatch.on_exit(0, 0)
+        end
+        return true
+      end,
+      is_closing = function() return exited end,
+      terminate = function() end,
+    }
+  end
+
+  local rs_buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(rs_buf)
+  vim.bo[rs_buf].filetype = 'java'
+  local function start()
+    local cfg = vim.tbl_extend('force', client.config('/tmp/ijtest', { completion_delay = 20 }),
+      { name = 'faux-intellij-restart', cmd = restart_server, root_dir = '/tmp' })
+    local id = vim.lsp.start(cfg, { bufnr = rs_buf })
+    vim.wait(2000, function() local c = id and vim.lsp.get_client_by_id(id); return c and c.initialized end)
+    return id
+  end
+  local menu
+  _G._units_restart_pump = function()
+    vim.wait(500, function() return vim.fn.pumvisible() == 1 end, 10)
+    menu = vim.tbl_map(function(i) return i.word end, vim.fn.complete_info({ 'items' }).items)
+    return ''
+  end
+  local function type_greeter()
+    menu = nil
+    vim.api.nvim_feedkeys(vim.keycode('ccgreeter.<C-r>=v:lua._units_restart_pump()<CR><Esc>'), 'tx', false)
+    return menu
+  end
+
+  local old_id = start()
+  check('restart: the menu opens before the restart', vim.deep_equal(type_greeter(), { 'greet' }), vim.inspect(menu))
+  if old_id then vim.lsp.get_client_by_id(old_id):stop() end
+  vim.wait(2000, function() return vim.lsp.get_client_by_id(old_id) == nil end)
+  check('restart: the old client has exited', vim.lsp.get_client_by_id(old_id) == nil)
+  local new_id = start()
+  check('restart: a new client attached', new_id ~= nil and new_id ~= old_id
+    and #vim.lsp.get_clients({ bufnr = rs_buf, name = 'faux-intellij-restart' }) == 1)
+  check('restart: the menu opens in the same buffer after it', vim.deep_equal(type_greeter(), { 'greet' }),
+    vim.inspect(menu))
+  if new_id then vim.lsp.get_client_by_id(new_id):stop() end
+  vim.wait(2000, function() return vim.lsp.get_client_by_id(new_id) == nil end)
+end
+
+-- ---------------------------------------------------------------------------
 -- gq / range formatting
 -- ---------------------------------------------------------------------------
 -- `gq` once did nothing: early bundles registered a `textDocument/rangeFormatting` handler without
