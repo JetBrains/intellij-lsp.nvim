@@ -255,6 +255,77 @@ for run = 1, RUNS do
   vim.wait(500)
 end
 
+-- NVIMLSP-20: the menu's columns. The server tells the overloads of LocalDate.now apart only in
+-- labelDetails, which 0.11 did not show, so each language listed three identical rows of now. It
+-- sends no kind for a Kotlin call into Java or for a live template, which both versions showed as
+-- Unknown. Accepting must insert what it did before.
+local function menu_rows()
+  return lua('return vim.tbl_map(function(i) return { i.abbr, i.kind, i.menu } end, vim.fn.complete_info({ "items" }).items)')
+end
+local function wait_rows(n)
+  local rows = {}
+  vim.wait(15000, function() rows = menu_rows(); return #rows == n end, 100)
+  return rows
+end
+local function sorted(rows)
+  local copy = vim.deepcopy(rows)
+  table.sort(copy, function(a, b) return a[1] < b[1] end)
+  return copy
+end
+
+open_line()
+type_slowly('java.time.LocalDate.no', 150)
+local rows = wait_rows(3)
+check('menu: Java now overloads show their parameters, kind and type', vim.deep_equal(sorted(rows), {
+  { 'now()', 'Method', 'LocalDate' }, { 'now(Clock clock)', 'Method', 'LocalDate' }, { 'now(ZoneId zone)', 'Method', 'LocalDate' },
+}), vim.inspect(rows))
+rpc('nvim_input', '<CR>')
+vim.wait(2000)
+local lines = buffer()
+check('menu: Enter after `java.time.LocalDate.no` still inserts now(',
+  lines[7]:match('^%s+java%.time%.LocalDate%.now%(') ~= nil, vim.inspect(lines))
+rpc('nvim_input', '<Esc>')
+vim.wait(500)
+
+open_line()
+type_slowly('sout', 150)
+vim.wait(15000, function() return (menu_rows()[1] or {})[1] == 'sout' end, 100)
+rows = menu_rows()
+check('menu: Java sout shows its description and no Unknown',
+  vim.deep_equal(rows[1], { 'sout', '', 'Prints a string to System.out' }), vim.inspect(rows))
+rpc('nvim_input', '<CR>')
+vim.wait(2000)
+lines = buffer()
+check('menu: Enter after `sout` still expands the template', lines[7] == '        System.out.println();', vim.inspect(lines))
+rpc('nvim_input', '<Esc>')
+vim.wait(500)
+
+local KOTLIN_MAIN = PROJECT .. '/src/main/java/com/example/Main.kt'
+lua('vim.cmd.buffer(vim.fn.bufnr(...))', KOTLIN_MAIN)
+lua('vim.cmd("edit!")')
+vim.wait(1000)
+lua('vim.api.nvim_win_set_cursor(0, { 6, 0 })')
+rpc('nvim_input', 'o')
+vim.wait(200)
+type_slowly('val date = java.time.LocalDate.no', 100)
+rows = wait_rows(3)
+check('menu: Kotlin now overloads show their parameters and type, and no Unknown', vim.deep_equal(sorted(rows), {
+  { 'now()', '', 'LocalDate!' }, { 'now(clock: Clock!)', '', 'LocalDate!' }, { 'now(zone: ZoneId!)', '', 'LocalDate!' },
+}), vim.inspect(rows))
+rpc('nvim_input', '<CR>')
+vim.wait(5000, function()
+  return (lua('return vim.api.nvim_buf_get_lines(0, 6, 7, false)[1]') or ''):find('now(', 1, true) ~= nil
+end, 50)
+lines = lua('return vim.api.nvim_buf_get_lines(0, 5, 8, false)')
+check('menu: Enter after Kotlin `LocalDate.no` still inserts now(',
+  lines[1] == '    println(message)' and lines[2]:match('^    val date = java%.time%.LocalDate%.now%(') ~= nil
+  and lines[3] == '}', vim.inspect(lines))
+rpc('nvim_input', '<Esc>')
+vim.wait(500)
+lua('vim.cmd("edit!")')
+lua('vim.cmd.buffer(vim.fn.bufnr(...))', PROJECT .. '/src/main/java/smoke/MinRepro.java')
+vim.wait(500)
+
 -- NVIMLSP-19: after :IntellijLspRestart, 0.11 went on asking the stopped client of each buffer
 -- that was open before it, and waited for its answer, so typing opened no menu there. No :e! from
 -- here on: it detaches the buffer from every client, which hid the bug.

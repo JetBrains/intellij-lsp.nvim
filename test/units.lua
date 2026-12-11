@@ -1072,6 +1072,97 @@ do
 end
 
 -- ---------------------------------------------------------------------------
+-- What the completion menu shows (NVIMLSP-20)
+-- ---------------------------------------------------------------------------
+-- The server tells overloads apart only in `labelDetails`, which 0.11 did not show: Kotlin's
+-- LocalDate.no gave three rows of `now Unknown`, Java's three of `now Method`. Kotlin sends no kind
+-- for what Java declares, and neither language one for a live template, which both versions showed
+-- as Unknown. The items are shaped as the real server sends them, through the real on_attach.
+do
+  local function menu_server(dispatch)
+    return {
+      request = function(method, _, callback)
+        if method == 'initialize' then
+          callback(nil, { capabilities = { completionProvider = { triggerCharacters = { '.' } } } })
+        elseif method == 'textDocument/completion' then
+          local line = vim.api.nvim_get_current_line()
+          local col = #line
+          local at = { start = { line = 0, character = col }, ['end'] = { line = 0, character = col } }
+          local word = { start = { line = 0, character = col - #line:match('[%w_]*$') }, ['end'] = at['end'] }
+          local items
+          if line:match('^val ') then
+            -- Kotlin: no kind, and an empty edit at the cursor; the server's command inserts the text.
+            items = vim.tbl_map(function(params)
+              return { label = 'now', sortText = params, labelDetails = { detail = params, description = 'LocalDate!' },
+                textEdit = { insert = at, replace = at, newText = '' } }
+            end, { '()', '(clock: Clock!)', '(zone: ZoneId!)' })
+          elseif line:match('sout$') then
+            items = { { label = 'sout', filterText = 'sout', insertTextFormat = 2,
+              labelDetails = { detail = '', description = 'Prints a string to System.out' },
+              textEdit = { range = word, newText = 'System.out.println(${0});' } } }
+          else
+            items = vim.tbl_map(function(params)
+              return { label = 'now', kind = 2, sortText = params, filterText = 'now', insertTextFormat = 2,
+                labelDetails = { detail = params, description = 'LocalDate' },
+                textEdit = { range = word, newText = params == '()' and 'now()' or 'now(${0})' } }
+            end, { '()', '(Clock clock)', '(ZoneId zone)' })
+          end
+          callback(nil, { isIncomplete = false, items = items })
+        elseif method == 'shutdown' then
+          callback(nil, nil)
+        end
+        return true, 1
+      end,
+      notify = function(method)
+        if method == 'exit' then dispatch.on_exit(0, 0) end
+        return true
+      end,
+      is_closing = function() return false end,
+      terminate = function() end,
+    }
+  end
+
+  local mbuf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(mbuf)
+  vim.bo[mbuf].filetype = 'java'
+  local cfg = vim.tbl_extend('force', client.config('/tmp/ijtest', { completion_delay = 20 }),
+    { name = 'faux-intellij-menu', cmd = menu_server, root_dir = '/tmp' })
+  local mid = vim.lsp.start(cfg, { bufnr = mbuf })
+  vim.wait(2000, function() local c = mid and vim.lsp.get_client_by_id(mid); return c and c.initialized end)
+  local rows
+  _G._units_menu_pump = function()
+    vim.wait(500, function() return vim.fn.pumvisible() == 1 end, 10)
+    rows = vim.tbl_map(function(i) return { i.abbr, i.kind, i.menu } end, vim.fn.complete_info({ 'items' }).items)
+    return ''
+  end
+  local function menu_for(text)
+    rows = nil
+    vim.api.nvim_feedkeys(vim.keycode('cc' .. text .. '<C-r>=v:lua._units_menu_pump()<CR><Esc>'), 'tx', false)
+    return rows
+  end
+
+  menu_for('val date = LocalDate.no')
+  check('menu: Kotlin overloads show their parameters and type, and no Unknown', vim.deep_equal(rows, {
+    { 'now()', '', 'LocalDate!' }, { 'now(clock: Clock!)', '', 'LocalDate!' }, { 'now(zone: ZoneId!)', '', 'LocalDate!' },
+  }), vim.inspect(rows))
+  menu_for('LocalDate.no')
+  check('menu: Java overloads show their parameters and type', vim.deep_equal(rows, {
+    { 'now()', 'Method', 'LocalDate' }, { 'now(Clock clock)', 'Method', 'LocalDate' }, { 'now(ZoneId zone)', 'Method', 'LocalDate' },
+  }), vim.inspect(rows))
+  menu_for('sout')
+  check('menu: a live template shows its description, and no Unknown',
+    vim.deep_equal(rows, { { 'sout', '', 'Prints a string to System.out' } }), vim.inspect(rows))
+  if mid then vim.lsp.get_client_by_id(mid):stop() end
+  vim.wait(2000, function() return vim.lsp.get_client_by_id(mid) == nil end)
+
+  -- Only the columns: what is inserted and filtered stays Neovim's, and a kind Neovim knows stays its
+  -- own, so 0.12 still draws a Color item's swatch.
+  local cols = client.menu_columns and client.menu_columns({ label = 'red', kind = 16, labelDetails = vim.empty_dict() }) or {}
+  check('menu: only abbr and menu for an item with a kind',
+    vim.deep_equal(cols, { abbr = 'red', menu = '' }), vim.inspect(cols))
+end
+
+-- ---------------------------------------------------------------------------
 -- gq / range formatting
 -- ---------------------------------------------------------------------------
 -- `gq` once did nothing: early bundles registered a `textDocument/rangeFormatting` handler without

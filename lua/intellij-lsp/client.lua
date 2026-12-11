@@ -552,6 +552,32 @@ function M.ask_again_while_typing(result)
   if type(result) == 'table' and type(result.items) == 'table' then result.isIncomplete = true end
 end
 
+--- The menu columns of a completion item: the ones Neovim 0.12 shows, on 0.11 too, and no Unknown.
+---
+--- The server tells overloads apart only in `labelDetails`. Kotlin's `LocalDate.no` gives three
+--- `now` items whose `detail` is `()`, `(clock: Clock!)` and `(zone: ZoneId!)`, and whose
+--- `description` is `LocalDate!`. 0.12 appends `detail` to the label and shows `description` beside
+--- it, as VS Code does. 0.11 shows the label alone and `item.detail`, which the server does not send,
+--- so the three rows read `now` and nothing else (NVIMLSP-20).
+---
+--- Both versions show Unknown for an item without a kind. The Kotlin provider sends none for anything
+--- Java declares, every JDK method, field and class, nor for keywords and live templates. The Java
+--- provider sends none for live and postfix templates (`sout`, `.for`) or other items that stand for
+--- no declaration. Nothing else in the item says which it is: a Kotlin template, like a Java field,
+--- carries a `description` and nothing more. So the kind column stays empty, and the parameter list,
+--- the type, or the template's description tells what the item is.
+---
+--- Only the columns: what is inserted and filtered stays Neovim's. A kind Neovim knows stays its own,
+--- so 0.12 still draws a Color item's swatch.
+--- @param item lsp.CompletionItem
+--- @return table
+function M.menu_columns(item)
+  local details = type(item.labelDetails) == 'table' and item.labelDetails or {}
+  local columns = { abbr = item.label .. (details.detail or ''), menu = details.description or item.detail or '' }
+  if not vim.lsp.protocol.CompletionItemKind[item.kind] then columns.kind = '' end
+  return columns
+end
+
 --- Every fix a completion result needs, in order: `rebase_as_is_indent` reads `range`.
 --- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
 --- @param bufnr integer
@@ -1104,7 +1130,8 @@ function M.config(root_dir, cfg, consent)
       -- Built-in completion (0.11+); no external completion plugin required. With autotrigger the
       -- menu opens on the server's trigger characters ('.'), otherwise use <C-x><C-o>.
       if client:supports_method('textDocument/completion') then
-        vim.lsp.completion.enable(true, client.id, bufnr, { autotrigger = cfg.autotrigger ~= false })
+        vim.lsp.completion.enable(true, client.id, bufnr,
+          { autotrigger = cfg.autotrigger ~= false, convert = M.menu_columns })
         M.setup_completeopt(cfg)
         if cfg.autotrigger ~= false and cfg.word_triggers ~= false then
           M.setup_word_triggers(client, bufnr, cfg)
