@@ -41,6 +41,13 @@ reports its progress in the message area. Its checksum is verified and it
 is cached under `stdpath('data') .. '/intellij-lsp/server'`. See
 |intellij-lsp-server_download|.
 
+The download uses `curl`, and extracting it `tar` on Linux and `unzip` or
+bsdtar on macOS and Windows. Windows has no `unzip`; Windows 10 1803 and
+Windows Server 2019 onwards ship bsdtar as `C:\Windows\System32\tar.exe`,
+which the plugin uses when `unzip` is not on `PATH`. Otherwise add a
+folder with `unzip` to `PATH`, such as `C:\Program Files\Git\usr\bin`
+from Git for Windows, and restart Neovim.
+
 Or point the plugin at a server bundle you already have: >lua
 
     require('intellij-lsp').setup({

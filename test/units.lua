@@ -2545,6 +2545,125 @@ check('release removes the lock', vim.fn.isdirectory(lock) == 0)
   vim.fn.delete(work, 'rf')
 end)()
 
+-- Zip bundles: `unzip` when it is on PATH, else bsdtar. On Windows the System32 tar.exe, which is
+-- bsdtar, comes before a GNU tar on PATH, such as Git's, which cannot read zip.
+;(function()
+  local saved_executable, saved_has, saved_system = vim.fn.executable, vim.fn.has, vim.system
+  local saved_system_root = vim.env.SystemRoot
+  local SYSTEM32_TAR = 'C:\\Windows\\System32\\tar.exe'
+  local BSDTAR = 'bsdtar 3.5.2 - libarchive 3.5.2 zlib/1.2.5.f-ipp\n'
+  local GNU_TAR = 'tar (GNU tar) 1.35\n'
+  local function pick(case)
+    vim.fn.executable = function(name) return case.on_path[name] and 1 or 0 end
+    vim.fn.has = function(feature)
+      if feature == 'win32' then return case.win32 and 1 or 0 end
+      return saved_has(feature)
+    end
+    vim.system = function(cmd)
+      return { wait = function() return { code = 0, stdout = case.on_path[cmd[1]] or '' } end }
+    end
+    vim.env.SystemRoot = case.win32 and 'C:\\Windows' or nil
+    local ok, tool = pcall(server_download._zip_tool)
+    vim.fn.executable, vim.fn.has, vim.system = saved_executable, saved_has, saved_system
+    vim.env.SystemRoot = saved_system_root
+    if not ok then return 'error: ' .. tostring(tool) end
+    return tool
+  end
+  check('zip tool: unzip on PATH', pick({ on_path = { unzip = '', tar = BSDTAR } }) == 'unzip')
+  check('zip tool: no unzip, so bsdtar', pick({ on_path = { tar = BSDTAR } }) == 'tar')
+  check('zip tool: not GNU tar', pick({ on_path = { tar = GNU_TAR } }) == nil)
+  check('zip tool: Windows takes System32 tar.exe over a GNU tar on PATH',
+    pick({ win32 = true, on_path = { [SYSTEM32_TAR] = BSDTAR, tar = GNU_TAR } }) == SYSTEM32_TAR)
+  check('zip tool: Windows still prefers unzip on PATH',
+    pick({ win32 = true, on_path = { unzip = '', [SYSTEM32_TAR] = BSDTAR } }) == 'unzip')
+  check('zip tool: Windows without tar.exe or unzip has none',
+    pick({ win32 = true, on_path = { tar = GNU_TAR } }) == nil)
+end)()
+
+-- Install a zip bundle with no unzip on PATH, as on Windows without Git's usr\bin.
+;(function()
+  local tools = {}
+  for _, name in ipairs({ 'curl', 'tar', 'shasum', 'sha256sum' }) do
+    local path = vim.fn.exepath(name)
+    if path ~= '' then tools[name] = path end
+  end
+  local function bin_with(names)
+    local dir = vim.fs.normalize(vim.fn.tempname() .. '-bin')
+    vim.fn.mkdir(dir, 'p')
+    for _, name in ipairs(names) do
+      if tools[name] then vim.uv.fs_symlink(tools[name], dir .. '/' .. name) end
+    end
+    return dir
+  end
+  local saved_path = vim.env.PATH
+  local with_tar = bin_with({ 'curl', 'tar', 'shasum', 'sha256sum' })
+  vim.env.PATH = with_tar
+  local has_bsdtar = server_download._zip_tool() == 'tar'
+  vim.env.PATH = saved_path
+  if not has_bsdtar then
+    print('skip zip install without unzip: tar is not bsdtar here')
+    return
+  end
+
+  local saved_bundle, saved_root = bundles.bundle, server_download.cache_root
+  local work = vim.fs.normalize(vim.fn.tempname() .. '-zip')
+  local top = work .. '/src/intellij-server-9.9'
+  vim.fn.mkdir(top .. '/bin', 'p')
+  vim.fn.mkdir(top .. '/jbr/bin', 'p')
+  vim.fn.mkdir(top .. '/lib', 'p')
+  vim.fn.writefile({ '#!/bin/sh' }, top .. '/bin/intellij-server')
+  vim.fn.writefile({ '#!/bin/sh' }, top .. '/jbr/bin/java')
+  vim.fn.setfperm(top .. '/jbr/bin/java', 'rwxr-xr-x')
+  vim.fn.writefile({ 'runtime' }, top .. '/lib/runtime.jar')
+  local archive = work .. '/intellij-server-9.9.win.zip'
+  vim.system({ 'tar', '--format', 'zip', '-cf', archive, '-C', work .. '/src', 'intellij-server-9.9' }):wait()
+  bundles.bundle = function()
+    return { url = 'file://' .. archive, version = '9.9', sha256 = server_download._sha256_file(archive),
+      size = vim.uv.fs_stat(archive).size }
+  end
+
+  local n = 0
+  local function install(path)
+    n = n + 1
+    local root = work .. '/cache' .. n
+    server_download.cache_root = function() return root end
+    local got
+    vim.env.PATH = path
+    server_download.ensure(function(p, err) got = { path = p, err = err } end)
+    vim.wait(10000, function() return got ~= nil end, 20)
+    vim.env.PATH = saved_path
+    return got or {}, root .. '/9.9'
+  end
+
+  local got, version_dir = install(with_tar)
+  check('zip install without unzip: bsdtar extracts it', got.path == version_dir .. '/bin/intellij-server'
+    and vim.fn.filereadable(version_dir .. '/lib/runtime.jar') == 1, vim.inspect(got))
+  check('zip install without unzip: executables stay executable',
+    vim.fn.getfperm(version_dir .. '/jbr/bin/java'):sub(3, 3) == 'x', vim.fn.getfperm(version_dir .. '/jbr/bin/java'))
+
+  got, version_dir = install(bin_with({ 'curl', 'shasum', 'sha256sum' }))
+  check('zip install with no tool: says what to install', got.path == nil and got.err
+    and got.err:find('unzip or bsdtar', 1, true) and got.err:find('Git\\usr\\bin', 1, true), vim.inspect(got))
+  check('zip install with no tool: nothing is downloaded',
+    vim.fn.isdirectory(vim.fs.dirname(version_dir) .. '/downloads') == 0)
+  check('zip install with no tool: no install is left running', server_download.status({}) ~= 'downloading')
+
+  -- A tool that cannot start, as unzip did in NVIMLSP-24, ends the install with an error.
+  local saved_executable = vim.fn.executable
+  vim.fn.executable = function(name) return name == 'unzip' and 1 or saved_executable(name) end
+  got, version_dir = install(with_tar)
+  vim.fn.executable = saved_executable
+  check('zip install with an unzip that cannot start: reports it', got.path == nil and got.err
+    and got.err:find('could not run unzip', 1, true) and got.err:find('ENOENT', 1, true), vim.inspect(got))
+  check('zip install with an unzip that cannot start: releases the lock',
+    vim.fn.isdirectory(version_dir .. '.lock') == 0 and vim.fn.isdirectory(version_dir .. '.partial') == 0)
+  check('zip install with an unzip that cannot start: no install is left running',
+    server_download.status({}) ~= 'downloading')
+
+  bundles.bundle, server_download.cache_root = saved_bundle, saved_root
+  vim.fn.delete(work, 'rf')
+end)()
+
 -- ---------------------------------------------------------------------------
 -- Output panel: jump targets, import-log highlighting, and the shared buffer
 -- ---------------------------------------------------------------------------

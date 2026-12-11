@@ -33,6 +33,13 @@ No option is required. With nothing configured the plugin downloads the publishe
 `intellij-server` bundle for your platform on first start, detects Maven, Gradle, Bazel or JPS
 projects, and analyzes your code with the JDK your project configures.
 
+The download uses `curl`. The Linux bundle is extracted with `tar`. The macOS and Windows bundles
+are zip archives, extracted with `unzip`, or with bsdtar when `unzip` is not on `PATH`. macOS ships
+both. Windows has no `unzip`, but Windows 10 1803 and Windows Server 2019 onwards ship `curl` and
+bsdtar (`C:\Windows\System32\tar.exe`), which the plugin then uses. On an older Windows, or if
+extraction fails there, add a folder with `unzip` to `PATH`, such as `C:\Program Files\Git\usr\bin`
+from Git for Windows, and restart Neovim.
+
 With lazy.nvim, save this as a new file `lua/plugins/intellij-lsp.lua` inside your Neovim config
 directory (if your lazy.nvim setup imports the `plugins` directory), or add it as one more entry to
 the plugin list you pass to `require('lazy').setup({ ... })` in your `init.lua`. Your config

@@ -107,6 +107,38 @@ local function sha256_file(path)
   return ok and hex:lower() or nil
 end
 
+--- What the user is told when no tool can extract a zip bundle.
+local NO_ZIP_TOOL = 'extracting the bundle needs unzip or bsdtar, and neither was found. Add a folder'
+  .. ' with unzip to PATH, such as C:\\Program Files\\Git\\usr\\bin from Git for Windows, and restart Neovim'
+
+--- bsdtar, which reads zip archives as well as tar ones. macOS ships it as `tar`, and Windows 10
+--- 1803 and Windows Server 2019 onwards as `System32\tar.exe`. That one is tried first: a GNU tar,
+--- which cannot read zip, can come before it on PATH, as Git for Windows' does in Git Bash.
+--- @return string|nil
+local function bsdtar()
+  local candidates = { 'tar' }
+  if vim.fn.has('win32') == 1 and vim.env.SystemRoot then
+    table.insert(candidates, 1, vim.env.SystemRoot .. '\\System32\\tar.exe')
+  end
+  for _, tar in ipairs(candidates) do
+    if vim.fn.executable(tar) == 1 then
+      local ok, result = pcall(function()
+        return vim.system({ tar, '--version' }, { text = true }):wait()
+      end)
+      if ok and result.code == 0 and result.stdout:find('bsdtar', 1, true) then return tar end
+    end
+  end
+  return nil
+end
+
+--- The program that extracts a zip bundle: `unzip` when it is on PATH, else bsdtar. Windows has no
+--- `unzip` of its own.
+--- @return string|nil
+local function zip_tool()
+  if vim.fn.executable('unzip') == 1 then return 'unzip' end
+  return bsdtar()
+end
+
 --- Extension for the archive named by `url`, one of the formats `extract` knows how to unpack.
 --- `.sit` is the macOS distribution and `.win.zip` the Windows one; both are zip archives.
 --- @param url string
@@ -178,14 +210,22 @@ local function extract(archive_path, kind, dest_dir, done)
     cmd = { 'tar', '-xzf', archive_path, '--strip-components=1', '-C', dest_dir }
   elseif kind == 'zip' then
     -- Extract flat, then promote the single top-level directory's contents, mirroring the tar
-    -- case: the bundle zips also wrap everything in one directory.
-    cmd = { 'unzip', '-q', archive_path, '-d', dest_dir }
+    -- case: the macOS zip wraps everything in one directory. The Windows one has none.
+    local tool = zip_tool()
+    if not tool then
+      done(false, NO_ZIP_TOOL)
+      return
+    end
+    cmd = tool == 'unzip' and { 'unzip', '-q', archive_path, '-d', dest_dir }
+      or { tool, '-xf', archive_path, '-C', dest_dir }
   else
     done(false, 'unsupported archive type: ' .. kind)
     return
   end
 
-  vim.system(cmd, { text = true }, vim.schedule_wrap(function(result)
+  -- `vim.system` raises when the command cannot start, such as when it is not installed. Raised
+  -- here, the error would end the install midway, holding its lock, and never call `done`.
+  local started, spawn_err = pcall(vim.system, cmd, { text = true }, vim.schedule_wrap(function(result)
     if result.code ~= 0 then
       done(false, 'extraction failed: ' .. (result.stderr ~= '' and result.stderr or ('exit code ' .. result.code)))
       return
@@ -204,6 +244,9 @@ local function extract(archive_path, kind, dest_dir, done)
 
     done(true, nil)
   end))
+  if not started then
+    done(false, ('could not run %s: %s'):format(cmd[1], tostring(spawn_err)))
+  end
 end
 
 --- Whether the lock at `lock_dir` belongs to a process that no longer runs.
@@ -425,6 +468,11 @@ function M.ensure(callback)
     callback(nil, 'unsupported archive type in bundle url: ' .. bundle.url)
     return
   end
+  -- Before the download, which would otherwise be some 400 MB that cannot be unpacked.
+  if kind == 'zip' and not zip_tool() then
+    callback(nil, NO_ZIP_TOOL)
+    return
+  end
 
   installing = { version = bundle.version, callbacks = { callback } }
   vim.schedule(function()
@@ -465,6 +513,7 @@ end
 M._platform = platform
 M._sha256_file = sha256_file
 M._archive_kind = archive_kind
+M._zip_tool = zip_tool
 M._progress_text = progress_text
 M._lock_is_stale = lock_is_stale
 M._try_lock = try_lock
