@@ -30,9 +30,8 @@
 ---   2. The value is a tick this client sent: pass it through. A server that stores the client's
 ---      version, which is what the fix looks like, answers with exactly these, and the workaround
 ---      then does nothing. Retire this module once such a bundle is the minimum the plugin runs.
----   3. Anything else: `vim.NIL`, which is the spec's "no version" and skips the check. This also
----      covers edits the server sends with no version at all. Neovim reads a missing key as Lua
----      `nil`, compares it with `> 0`, and raises -- so normalising it is a fix in its own right.
+---   3. Anything else: `NO_VERSION`, which Neovim never checks. This also covers edits the server
+---      sends with no version at all, or a null one, which both reach Lua as `nil`.
 ---
 --- Installed per client from `on_init`, before any buffer attaches, by wrapping `notify` (to feed the
 --- ledger) and `request` (to rewrite results) on that client instance. Server-initiated
@@ -96,14 +95,23 @@ function M.on_notify(client_id, method, params)
   end
 end
 
+--- The version to stamp on an edit that Neovim must not check against the buffer.
+---
+--- The spec says null, but the Neovims this plugin supports disagree on what a null looks like in
+--- Lua, and each raises on the other's. 0.11 checks `version and version > 0`, so it skips `nil`
+--- and fails on `vim.NIL` with "attempt to compare number with userdata". 0.12 checks
+--- `version ~= vim.NIL and version > 0`, so it skips `vim.NIL` and fails on `nil`. Both skip a
+--- version that is not above zero, and so does `snippet_edit.is_stale`.
+M.NO_VERSION = 0
+
 --- The version Neovim should compare against, for a version the server put on an edit.
 --- @param client_id integer
 --- @param uri string
---- @param version any  what the server sent: a number, `vim.NIL`, or nil when the key was absent
---- @return integer|vim.NIL
+--- @param version any  what the server sent: a number, or nil when it was null or absent
+--- @return integer
 function M.translate(client_id, uri, version)
-  if version == nil then return vim.NIL end
-  if type(version) ~= 'number' or version <= 0 then return version end
+  if type(version) ~= 'number' then return M.NO_VERSION end
+  if version <= 0 then return version end
   local l = ledger(client_id, uri)
   if not l then return version end
   local tick = l.ticks[version]
@@ -111,7 +119,7 @@ function M.translate(client_id, uri, version)
   if l.sent[version] then return version end
   -- Older than the ledger remembers: stale by any reading, so answer with a tick that fails the check.
   if version < l.oldest then return l.ticks[l.oldest] end
-  return vim.NIL
+  return M.NO_VERSION
 end
 
 --- Rewrites the versions inside a `WorkspaceEdit` in place.

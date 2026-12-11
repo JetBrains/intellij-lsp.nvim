@@ -2658,9 +2658,26 @@ check('versions: first counter -> first tick', versions.translate(CID, URI, 1) =
 check('versions: untouched buffer keeps its version', versions.translate(CID, URI, 0) == 0)
 check('versions: a fixed server answering with our tick passes through', versions.translate(CID, URI, 8) == 8)
 check('versions: a fixed server answering with a stale tick passes through', versions.translate(CID, URI, 6) == 6)
-check('versions: unknown value -> vim.NIL', versions.translate(CID, URI, 40) == vim.NIL)
-check('versions: absent version -> vim.NIL', versions.translate(CID, URI, nil) == vim.NIL)
-check('versions: explicit null stays null', versions.translate(CID, URI, vim.NIL) == vim.NIL)
+check('versions: unknown value -> no version', versions.translate(CID, URI, 40) == versions.NO_VERSION)
+check('versions: absent version -> no version', versions.translate(CID, URI, nil) == versions.NO_VERSION)
+check('versions: explicit null -> no version', versions.translate(CID, URI, vim.NIL) == versions.NO_VERSION)
+-- What "no version" has to mean on this Neovim: an edit Neovim applies without the version check,
+-- even to a buffer far newer than the edit. Stamped with `vim.NIL`, 0.11 raised; with nil, 0.12 does.
+;(function()
+  local nv_buf = vim.api.nvim_create_buf(false, true)
+  -- Named, so that its URI leads back to this buffer and not to a new one.
+  vim.api.nvim_buf_set_name(nv_buf, '/tmp/ijtest/src/main/java/com/example/NoVersion.java')
+  vim.api.nvim_buf_set_lines(nv_buf, 0, -1, false, { 'class Old {}' })
+  vim.lsp.util.buf_versions[nv_buf] = 50
+  local ok, err = pcall(vim.lsp.util.apply_text_document_edit, {
+    textDocument = { uri = vim.uri_from_bufnr(nv_buf), version = versions.NO_VERSION },
+    edits = { { range = { start = { line = 0, character = 6 }, ['end'] = { line = 0, character = 9 } }, newText = 'New' } },
+  }, nil, 'utf-16')
+  local line = vim.api.nvim_buf_get_lines(nv_buf, 0, 1, false)[1]
+  check('versions: Neovim applies an edit with no version unchecked', ok and line == 'class New {}', tostring(err or line))
+  vim.lsp.util.buf_versions[nv_buf] = nil
+  vim.api.nvim_buf_delete(nv_buf, { force = true })
+end)()
 check('versions: unknown document is left alone', versions.translate(CID, 'file:///w/Other.java', 3) == 3)
 
 -- A reload sends didClose + didOpen with the current tick; the counter restarts from there.
@@ -2683,7 +2700,7 @@ local edit = {
 versions.fix_workspace_edit(CID, edit)
 check('fix_workspace_edit: rename op untouched', edit.documentChanges[1].kind == 'rename' and edit.documentChanges[1].oldUri == URI)
 check('fix_workspace_edit: counter translated', edit.documentChanges[2].textDocument.version == 20)
-check('fix_workspace_edit: missing version normalised to null', edit.documentChanges[3].textDocument.version == vim.NIL)
+check('fix_workspace_edit: missing version normalised to no version', edit.documentChanges[3].textDocument.version == versions.NO_VERSION)
 local plain = { changes = { [URI] = {} } }
 versions.fix_workspace_edit(CID, plain)
 check('fix_workspace_edit: changes map untouched', plain.documentChanges == nil and plain.changes[URI] ~= nil)
