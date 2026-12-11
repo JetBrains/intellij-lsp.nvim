@@ -247,8 +247,29 @@ check('main: the server sends a Debug lens', debug_main ~= nil)
 if debug_main then
   local stopped_at = nil
   local preview = nil -- what the debug panel's call stack showed for the top frame
+  local editor = nil -- the window the launches start from
+  local layouts = {} -- one per stop, once nvim-dap has shown the stopped line
+  --- At a stop: the line the editor window shows, whether it has focus, and whether the debug
+  --- panel and the output each have a window of their own (NVIMLSP-21).
+  local function stop_layout()
+    local panel, out
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      local buf = vim.api.nvim_win_get_buf(win)
+      if vim.api.nvim_buf_get_name(buf) == 'intellij-lsp://debug' then panel = win end
+      if buf == output.buf() then out = win end
+    end
+    return {
+      editor = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(editor)) == MAIN
+        and vim.api.nvim_win_get_cursor(editor)[1] or 'another file',
+      focus = vim.api.nvim_get_current_win() == editor,
+      panel = panel ~= nil and panel ~= editor,
+      output = out ~= nil and out ~= editor,
+    }
+  end
   dap.listeners.after.event_stopped['run_e2e_main'] = function(session)
     vim.defer_fn(function()
+      vim.wait(10000, function() return session.current_frame ~= nil end, 20)
+      layouts[#layouts + 1] = stop_layout()
       stopped_at = session.current_frame and session.current_frame.line or -1
       -- Step onto the top frame row in the panel: its source, a `file:///` URI from the server, has
       -- to land as the real file at the frame line (issue #8), with no netrw under `-u NONE`.
@@ -275,7 +296,10 @@ if debug_main then
   output._reset()
   terminated, exit_code = 0, nil
   goto_pos(main_buf, 5, 8)
+  editor = vim.api.nvim_get_current_win()
   dap.toggle_breakpoint()
+  -- Off the breakpoint's line, so only nvim-dap's jump to the stop can put the cursor there.
+  vim.api.nvim_win_set_cursor(editor, { 4, 4 })
   click(debug_main, main_buf)
   check('debug main: the session ends', vim.wait(600000, function() return terminated > 0 end, 200))
   check('debug main: stopped on the breakpoint in main', stopped_at == 5, tostring(stopped_at))
@@ -285,6 +309,17 @@ if debug_main then
   check('debug main: then ran to the end', (exit_code == nil or exit_code == 0)
     and panel_text():find('Hello, world!', 1, true) ~= nil,
     tostring(exit_code) .. '\n' .. panel_text())
+
+  -- `<leader>rd` on `main` again, from the editor window, with the ended session's panel and the
+  -- output still open (NVIMLSP-21).
+  terminated, exit_code = 0, nil
+  vim.api.nvim_set_current_win(editor)
+  vim.api.nvim_win_set_cursor(editor, { 4, 4 })
+  require('intellij-lsp.run').run_at_cursor(false)
+  check('debug main again: the session ends', vim.wait(600000, function() return terminated > 0 end, 200))
+  local at_stop = { editor = 5, focus = true, panel = true, output = true }
+  check('debug main, twice: each stop shows in the editor window, the panel and the output in their own',
+    vim.deep_equal(layouts, { at_stop, at_stop }), vim.inspect(layouts))
   dap.clear_breakpoints()
   dap.listeners.after.event_stopped['run_e2e_main'] = nil
 end

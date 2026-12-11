@@ -348,15 +348,15 @@ local function ensure_root_buf()
   return panel.root_buf
 end
 
-local function ensure_root_win()
+--- @param enter boolean whether a newly opened panel window takes focus
+local function ensure_root_win(enter)
   local buf = ensure_root_buf()
   if panel.root_win and vim.api.nvim_win_is_valid(panel.root_win) then
     vim.api.nvim_win_set_buf(panel.root_win, buf)
     return panel.root_win
   end
-  vim.cmd('topleft 50vnew')
-  panel.root_win = vim.api.nvim_get_current_win()
-  vim.api.nvim_win_set_buf(panel.root_win, buf)
+  -- `topleft 50vnew`, but able to leave the current and the previous window as they are.
+  panel.root_win = vim.api.nvim_open_win(buf, enter, { split = 'left', win = -1, width = 50 })
   vim.wo[panel.root_win].number = false
   vim.wo[panel.root_win].relativenumber = false
   vim.wo[panel.root_win].signcolumn = 'no'
@@ -769,7 +769,13 @@ local function on_stopped(session, body)
   vim.schedule(function()
     -- Not just `== nil`: a panel closed with `q`/`<Esc>` leaves `root_win` set to the now-invalid
     -- window handle, and without this check a stop after that close would never reopen it.
-    if panel and not (panel.root_win and vim.api.nvim_win_is_valid(panel.root_win)) then M.open() end
+    --
+    -- Without focus: nvim-dap shows the stopped line through 'switchbuf', whose default `uselast`
+    -- takes the current window when it holds a file and the previous window when it does not. With
+    -- the panel focused, the previous window was the output panel, so the source replaced the
+    -- output; the next session's output then took the source's window back and its stop landed in
+    -- this panel's narrow window (NVIMLSP-21). nvim-dap moves focus to the source itself.
+    if panel and not (panel.root_win and vim.api.nvim_win_is_valid(panel.root_win)) then M.open({ focus = false }) end
   end)
 end
 
@@ -997,14 +1003,17 @@ function M.watch_at_cursor()
 end
 
 --- Opens (or reuses) the debug panel.
-function M.open()
+---
+--- `focus = false` leaves the cursor where it is, for a panel that opens on its own at a stop.
+--- @param opts { focus: boolean|nil }|nil
+function M.open(opts)
   ensure_panel()
   local ok, dap = pcall(require, 'dap')
   -- An ended session stays on screen until there is another to show: reopening the panel after
   -- the end must not bring "(running)" back.
   if ok and (dap.session() or not panel.ended) then follow(dap.session()) end
 
-  local win = ensure_root_win()
+  local win = ensure_root_win(not (type(opts) == 'table' and opts.focus == false))
   local buf = panel.root_buf
 
   if not panel.augroup then

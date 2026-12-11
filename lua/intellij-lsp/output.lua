@@ -180,9 +180,15 @@ function M.buf()
 end
 
 --- Whether the panel is currently showing.
+---
+--- Its window counts only while it still shows the panel's buffer. A file can take that window over
+--- -- `:edit` in it, a picker, nvim-dap showing a stopped line there -- and the window is then the
+--- user's editor: the next `open()` used to put the output back into it, hiding the file (NVIMLSP-21),
+--- and `close()` would have closed it.
 --- @return boolean
 function M.is_open()
   return panel_win ~= nil and vim.api.nvim_win_is_valid(panel_win)
+    and vim.api.nvim_win_get_buf(panel_win) == panel_buf
 end
 
 --- Opens the panel, or reuses the open one.

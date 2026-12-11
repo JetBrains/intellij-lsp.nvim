@@ -295,6 +295,90 @@ check('closed without a terminated event: the panel shows the session ended', vi
   vim.inspect(panel_lines()))
 vim.notify = notify
 
+-- NVIMLSP-21: debug sessions one after another from one editor window, as `<leader>rd` starts them.
+-- Each opens the output panel on its first output, as run.lua does, and then stops. nvim-dap shows
+-- the stopped line through its default 'switchbuf', `uselast`: in the current window when it holds
+-- a file, else in the previous one (`jump_to_location` in nvim-dap's session.lua). The line must
+-- land in the editor window every time, with the panel and the output each in its own window.
+local output = require('intellij-lsp.output')
+require('intellij-lsp.run') -- its output listeners open the output panel
+
+--- Shows `path` at `line` as nvim-dap's `uselast` does for a stop, focus included.
+local function dap_jump(path, line)
+  local buf = vim.fn.bufadd(path)
+  vim.fn.bufload(buf)
+  local win = vim.api.nvim_get_current_win()
+  if vim.bo[vim.api.nvim_win_get_buf(win)].buftype ~= '' then win = vim.fn.win_getid(vim.fn.winnr('#')) end
+  vim.api.nvim_win_set_buf(win, buf)
+  vim.api.nvim_win_set_cursor(win, { line, 0 })
+  vim.api.nvim_set_current_win(win)
+end
+
+--- A session from its first output to its stop, the stopped line shown by `dap_jump`.
+local function debug_session(id)
+  session = new_session()
+  session.id = id
+  local body = { category = 'stdout', output = '[INFO] BUILD SUCCESS\n' }
+  listeners.before.event_output['intellij-lsp.run.panel'](session, body)
+  listeners.after.event_output['intellij-lsp.run'](session, body)
+  vim.wait(1000, function() return vim.api.nvim_get_current_buf() == output.buf() end, 10)
+  listeners.after.event_stopped['intellij-lsp.debug'](session, { threadId = 1 })
+  vim.wait(1000, function() return vim.fn.bufwinid(panel_buf) ~= -1 and frame_row(1) ~= nil end, 10)
+  dap_jump(GREETER, 5)
+end
+
+--- Which window shows what: `editor` the window the sessions start from.
+local function layout(editor)
+  local function shows(win)
+    if win == -1 or not vim.api.nvim_win_is_valid(win) then return 'none' end
+    local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win))
+    return vim.fs.basename(name) .. ':' .. vim.api.nvim_win_get_cursor(win)[1]
+  end
+  local panel = vim.fn.bufwinid(panel_buf)
+  local out = vim.fn.bufwinid(output.buf())
+  return {
+    editor = shows(editor),
+    current = vim.api.nvim_get_current_win() == editor and 'editor' or shows(vim.api.nvim_get_current_win()),
+    panel = panel == -1 and 'hidden' or vim.api.nvim_win_get_width(panel),
+    output = out == -1 and 'hidden' or out == editor and 'in the editor window' or 'own window',
+    windows = #vim.api.nvim_tabpage_list_wins(0),
+  }
+end
+
+-- One editor window, the panel and the output closed.
+vim.api.nvim_set_current_win(panel_win)
+vim.cmd('botright vsplit ' .. vim.fn.fnameescape(MAIN))
+local editor = vim.api.nvim_get_current_win()
+vim.api.nvim_win_close(panel_win, true)
+output._reset()
+local EXPECTED = { editor = 'Greeter.java:5', current = 'editor', panel = 50, output = 'own window', windows = 3 }
+
+debug_session(11)
+local seen = layout(editor)
+check('first session: the stop shows in the editor window, beside the panel and the output',
+  vim.deep_equal(seen, EXPECTED), vim.inspect(seen))
+listeners.after.event_continued['intellij-lsp.debug'](session)
+close_session(session, true)
+vim.wait(1000, function() return vim.deep_equal(panel_lines(), ENDED) end, 10)
+
+debug_session(12)
+seen = layout(editor)
+check('second session: the same layout as the first', vim.deep_equal(seen, EXPECTED), vim.inspect(seen))
+listeners.after.event_continued['intellij-lsp.debug'](session)
+close_session(session, true)
+
+-- A file opened in the output panel's window makes it an editor window: the next session's
+-- output opens a window of its own, and the stop lands in that file's window.
+local out_win = vim.fn.bufwinid(output.buf())
+vim.api.nvim_set_current_win(out_win)
+vim.cmd('edit ' .. vim.fn.fnameescape(MAIN))
+debug_session(13)
+seen = layout(out_win)
+check('a file in the output window: the output gets a window of its own, the stop that file\'s',
+  vim.deep_equal(seen, { editor = 'Greeter.java:5', current = 'editor', panel = 50, output = 'own window', windows = 4 }),
+  vim.inspect(seen))
+close_session(session, true)
+
 -- preview.lua on its own.
 local preview = require('intellij-lsp.preview')
 check('buffer: a file: URI is the real path', vim.api.nvim_buf_get_name(preview.buffer(uri(GREETER))) == GREETER)
