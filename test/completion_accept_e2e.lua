@@ -1,15 +1,16 @@
--- Completion acceptance end-to-end: what lands in the buffer when a Kotlin item is accepted with
--- Enter, through Neovim's own completion path (NVIMLSP-12).
+-- Completion acceptance end-to-end: what lands in the buffer when a Kotlin item (NVIMLSP-12) or a
+-- Java item (NVIMLSP-16) is accepted with Enter, through Neovim's own completion path.
 --
 --   IJLS_SERVER=<bundle>/bin/intellij-server [NVIM_BIN=<another nvim>] [RUNS=2] \
 --     nvim --headless -u NONE -l test/completion_accept_e2e.lua
 --
 -- Drives a second headless Neovim over RPC, because keys queued from a `-l` script are not
 -- processed by its own loop. NVIM_BIN picks the Neovim that is driven, so the check can run on 0.11
--- whatever runs the driver. 0.11 is the version worth running it on: it reads only `textEdit.range`
--- to place the menu, and the server sends Kotlin items as insert/replace edits, so the empty word
--- was placed at the start of `greet` and accepting it deleted `greet` before the server's command
--- inserted `greeter` at the remembered spot. The line vanished and `greeter` landed on the line above.
+-- whatever runs the driver. For Kotlin, 0.11 is the version worth running it on: it reads only
+-- `textEdit.range` to place the menu, and the server sends Kotlin items as insert/replace edits, so
+-- the empty word was placed at the start of `greet` and accepting it deleted `greet` before the
+-- server's command inserted `greeter` at the remembered spot. The line vanished and `greeter` landed
+-- on the line above. The Java checks are worth running on both: each failed them in its own way.
 --
 -- Same layout as kotlin_e2e.lua: Kotlin sources under src/main/java, so a bare pom resolves them.
 -- Absolute: the driven Neovim runs in the project directory, where a relative path finds nothing.
@@ -26,6 +27,10 @@ vim.fn.writefile({
   '  <groupId>com.example</groupId>',
   '  <artifactId>ijaccept</artifactId>',
   '  <version>1.0-SNAPSHOT</version>',
+  '  <properties>',
+  '    <maven.compiler.source>17</maven.compiler.source>',
+  '    <maven.compiler.target>17</maven.compiler.target>',
+  '  </properties>',
   '</project>',
 }, root .. '/pom.xml')
 vim.fn.writefile({ 'root = true', '', '[*]', 'indent_style = space', 'indent_size = 4' }, root .. '/.editorconfig')
@@ -45,6 +50,20 @@ vim.fn.writefile({
   '    println(message)',
   '}',
 }, root .. '/src/main/java/com/example/Main.kt')
+-- The class from NVIMLSP-16, with a list for the `for` postfix template.
+vim.fn.mkdir(root .. '/src/main/java/smoke', 'p')
+vim.fn.writefile({
+  'package smoke;',
+  '',
+  'public class MinRepro {',
+  '    private final String prefix = "Item: ";',
+  '',
+  '    void scratch() {',
+  '    }',
+  '',
+  '    private final java.util.List<String> names = java.util.List.of();',
+  '}',
+}, root .. '/src/main/java/smoke/MinRepro.java')
 local PROJECT = vim.uv.fs_realpath(root)
 
 local failures = 0
@@ -131,6 +150,105 @@ for run = 1, RUNS do
     check(('run %d: the cursor follows the word'):format(run), cursor[1] == 7 and cursor[2] == 11, vim.inspect(cursor))
     check(('run %d: still in Insert mode'):format(run), lua('return vim.api.nvim_get_mode().mode') == 'i')
   end
+  rpc('nvim_input', '<Esc>')
+  vim.wait(500)
+end
+lua('vim.cmd("edit!")')
+
+-- NVIMLSP-16, typed at three characters a second as reported. Neovim filtered a complete list as
+-- the rest was typed and ranked it by its own fuzzy score: 0.11 inserted FastStringBuffer for
+-- StringBu, and 0.12 wrapped String p2 = prefix in the `try` postfix template for .tr. Keeping
+-- the server's order of that list instead gave forEach for names.for, hence the last two checks.
+lua('vim.cmd.edit(...)', PROJECT .. '/src/main/java/smoke/MinRepro.java')
+check('client attached to the Java file', vim.wait(60000, function()
+  return lua('return #vim.lsp.get_clients({ bufnr = 0, name = "intellij" }) > 0')
+end, 200))
+vim.wait(3000)
+
+local function type_slowly(text, ms)
+  for c in text:gmatch('.') do
+    rpc('nvim_input', c)
+    vim.wait(ms or 333)
+  end
+end
+-- 1-based line 6 is `    void scratch() {`; `o` opens the indented line 7 inside it.
+local function open_line()
+  lua('vim.cmd("edit!")')
+  vim.wait(1000)
+  lua('vim.api.nvim_win_set_cursor(0, { 6, 0 })')
+  rpc('nvim_input', 'o')
+  vim.wait(200)
+end
+local function buffer() return lua('return vim.api.nvim_buf_get_lines(0, 0, -1, false)') end
+
+for run = 1, RUNS do
+  open_line()
+  type_slowly('StringBu')
+  vim.wait(4000)
+  check(('run %d: the menu is open on `StringBu`'):format(run), lua('return vim.fn.pumvisible() == 1'))
+  rpc('nvim_input', '<CR>')
+  vim.wait(2000)
+  local lines = buffer()
+  check(('run %d: Enter after `StringBu` inserts a StringBu class'):format(run),
+    #lines == 11 and lines[7]:match('^%s+StringBu%a+$') ~= nil, vim.inspect(lines))
+  rpc('nvim_input', '<Esc>')
+  vim.wait(500)
+
+  open_line()
+  type_slowly('String p2 = prefix')
+  vim.wait(2000)
+  type_slowly('.tr')
+  vim.wait(4000)
+  check(('run %d: the menu is open on `prefix.tr`'):format(run), lua('return vim.fn.pumvisible() == 1'))
+  rpc('nvim_input', '<CR>')
+  vim.wait(2000)
+  lines = buffer()
+  check(('run %d: Enter after `prefix.tr` calls a method on prefix'):format(run),
+    #lines == 11 and lines[7]:match('^%s+String p2 = prefix%.%a+%(') ~= nil, vim.inspect(lines))
+  rpc('nvim_input', '<Esc>')
+  vim.wait(500)
+
+  -- From the issue's comment: at 300 ms a key, 0.11 kept the items of every earlier reply, and the
+  -- menu listed java.util.ArrayList once per reply that had it.
+  open_line()
+  type_slowly('ArrayList', 300)
+  vim.wait(3000)
+  local count = lua([[
+    local n = 0
+    for _, item in ipairs(vim.fn.complete_info({ 'items' }).items) do
+      local edits = vim.tbl_get(item, 'user_data', 'nvim', 'lsp', 'completion_item', 'additionalTextEdits')
+      if item.word == 'ArrayList' and vim.inspect(edits or {}):find('import java.util.ArrayList;', 1, true) then
+        n = n + 1
+      end
+    end
+    return n
+  ]])
+  check(('run %d: the menu lists java.util.ArrayList once'):format(run), count == 1, count)
+  rpc('nvim_input', '<Esc>')
+  vim.wait(500)
+
+  open_line()
+  type_slowly('names')
+  vim.wait(1500)
+  type_slowly('.for')
+  vim.wait(3000)
+  rpc('nvim_input', '<CR>')
+  vim.wait(2000)
+  lines = buffer()
+  check(('run %d: Enter after `names.for` expands the for template'):format(run),
+    lines[7]:match('^%s+for %(String %a+ : names%) {$') ~= nil, vim.inspect(lines))
+  rpc('nvim_input', '<Esc>')
+  vim.wait(500)
+
+  -- Asking again on every key must not open a menu after `(`, `)` or `;` for Enter to accept.
+  open_line()
+  type_slowly('String p2 = prefix.trim();')
+  vim.wait(2500)
+  rpc('nvim_input', '<CR>')
+  vim.wait(1500)
+  lines = buffer()
+  check(('run %d: Enter after a typed statement opens a line'):format(run),
+    #lines == 12 and lines[7] == '        String p2 = prefix.trim();' and lines[8]:match('^%s*$') ~= nil, vim.inspect(lines))
   rpc('nvim_input', '<Esc>')
   vim.wait(500)
 end

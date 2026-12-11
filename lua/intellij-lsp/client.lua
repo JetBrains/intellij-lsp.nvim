@@ -529,6 +529,29 @@ function M.drop_stale_menu_items(result, client_id)
   if #keep < #menu then vim.fn.complete(vim.fn.col('.'), keep) end
 end
 
+--- Marks a completion list incomplete, so that Neovim asks again on each key typed while the menu
+--- is open, and the menu holds the server's answer for what is typed.
+---
+--- The server calls a list complete once it holds every match, and Neovim then filters it as you
+--- type without asking again. It also orders the matches by its own fuzzy score, which sees only
+--- the text, and with `noinsert` Enter takes the first (NVIMLSP-16). The menu for `StringBu` was
+--- the reply for `StringB`: 0.11 re-sorted it on the `u`, with a scorer that favours a match at a
+--- camel-case hump, and put `FastStringBuffer` above `StringBuffer`. 0.12 sorts a complete reply by
+--- the score as it lands: after `prefix.tr` the `try` postfix template, which the server ranks
+--- last, came first, and Enter wrapped the statement in a try block. Asked for `StringBu` and
+--- `prefix.tr`, the server puts `StringBuffer` and a method first.
+---
+--- `nosort` in 'completeopt' would keep the server's order, but of the reply for the shorter text:
+--- after `names.f` the server ranks `forEach` above the `for` template, which it puts first once
+--- `for` is typed. 0.12 leaves an incomplete reply in the server's order.
+---
+--- Each key typed with the menu open now costs a request, as it already did while the server cut
+--- the list at 25 items.
+--- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
+function M.ask_again_while_typing(result)
+  if type(result) == 'table' and type(result.items) == 'table' then result.isIncomplete = true end
+end
+
 --- Every fix a completion result needs, in order: `rebase_as_is_indent` reads `range`.
 --- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
 --- @param bufnr integer
@@ -536,6 +559,7 @@ end
 function M.fix_completion(result, bufnr, client_id)
   M.use_insert_ranges(result)
   M.rebase_as_is_indent(result, bufnr)
+  M.ask_again_while_typing(result)
   if client_id then M.drop_stale_menu_items(result, client_id) end
 end
 
@@ -622,9 +646,9 @@ end
 --- comes up empty. Typing `java.` works only because an empty prefix matches everything. `fuzzy`
 --- swaps in a subsequence matcher, which does match.
 ---
---- This does not disturb the server's ranking: the Java provider caps its response at 25 items and
---- so returns `isIncomplete = true` for short prefixes, and the built-in only fuzzy-*sorts* complete
---- results, keeping `sortText` order otherwise.
+--- This does not disturb the server's ranking: the built-in only fuzzy-*sorts* complete results,
+--- keeping `sortText` order otherwise, and `ask_again_while_typing` marks every result incomplete.
+--- Between a key and the reply to it, Neovim does rank what is left by its own score.
 ---
 --- Set `completeopt = false` to keep your own value; otherwise the flags are appended to what you
 --- already have, and an explicit string or table replaces it.
@@ -671,8 +695,8 @@ end
 --- then a menu. Instead the in-flight request is left to land: the built-in filters the response
 --- against the prefix *at response time*, so a reply computed for `fi` still shows the right subset
 --- for `find`, and a bigger prefix only ever narrows an identifier list. If keystrokes arrived
---- meanwhile, one fresh request follows once the reply is in (a no-op when the menu is up with a
---- complete list; a refetch when the list was capped by the server's 25-item limit).
+--- meanwhile, one fresh request follows once the reply is in, which asks again even when the menu
+--- is up, since every list counts as incomplete (`ask_again_while_typing`).
 --- @param client vim.lsp.Client
 --- @param bufnr integer
 --- @param cfg table

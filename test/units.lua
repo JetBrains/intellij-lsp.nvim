@@ -844,6 +844,8 @@ check('<CR> still opens a line with no menu', vim.deep_equal(newline, { 'foo', '
 local requests, cancels = {}, 0
 -- How long the faux server takes to answer a completion request; 0 answers inline.
 local faux_latency = 0
+-- Whether the faux server calls its list complete, as the real one does once it holds every match.
+local faux_complete = false
 
 --- Minimal server: one trigger character, FQ filterText, edits anchored at the start of the
 --- dotted expression -- the shape `LSJavaCompletionProvider` produces. Distinct request ids and the
@@ -866,7 +868,7 @@ local function faux_server(dispatch)
         local from = vim.fn.match(line, '[[:alnum:].]*$')
         local range = { start = { line = 0, character = from }, ['end'] = { line = 0, character = #line } }
         local result = {
-          isIncomplete = true,
+          isIncomplete = not faux_complete,
           items = {
             { label = 'util', filterText = 'java.util', textEdit = { range = range, newText = 'java.util' } },
             { label = 'time', filterText = 'java.time', textEdit = { range = range, newText = 'java.time' } },
@@ -977,6 +979,16 @@ else
     #requests == 2 and requests[2] == 'import java.uti', vim.inspect(requests))
   check('menu opens from the stale reply, before the catch-up answers', pum_on_stale_reply == 1, pum_on_stale_reply)
   faux_latency = 0
+
+  -- NVIMLSP-16: a complete list is asked for again too. Neovim filtered it as you typed and ranked
+  -- what was left by its own fuzzy score, so the menu for `StringBu` was the reply for `StringB`
+  -- in another order, and Enter took FastStringBuffer.
+  faux_complete = true
+  requests = {}
+  vim.api.nvim_feedkeys(vim.keycode('ccimport java.<C-r>=v:lua._units_pump()<CR>u<C-r>=v:lua._units_pump()<CR><Esc>'), 'tx', false)
+  check('typing on after a complete list asks again', vim.deep_equal(requests, { 'import java.', 'import java.u' }),
+    vim.inspect(requests))
+  faux_complete = false
 
   vim.lsp.stop_client(client_id, true)
 end
