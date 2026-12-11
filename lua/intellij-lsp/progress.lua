@@ -92,7 +92,7 @@ end
 ---
 --- Exists for the progress report in status.lua, which is otherwise driven entirely by
 --- `$/progress`: readiness is the one transition that arrives outside that stream, and it is what
---- closes the running progress message.
+--- closes the running progress message. client.lua asks again for code lenses on it.
 --- @param fn fun(client_id: integer)
 function M.on_ready(fn)
   table.insert(ready_listeners, fn)

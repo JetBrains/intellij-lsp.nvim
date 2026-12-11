@@ -153,7 +153,10 @@ local output = require('intellij-lsp.output')
 local test_mod = require('intellij-lsp.test')
 local dap = require('dap')
 
-vim.cmd('edit ' .. MAIN)
+-- The test class first, as `nvim GreeterTest.java` on a project never opened before: the server
+-- answers the lens request made at attach before the import has put JUnit on the classpath.
+vim.cmd('edit ' .. TEST)
+local first_buf = vim.api.nvim_get_current_buf()
 local client
 vim.wait(120000, function()
   client = vim.lsp.get_clients({ name = client_mod.NAME })[1]
@@ -163,6 +166,21 @@ check('client attached', client ~= nil)
 if not client then vim.cmd('cq!') end
 local ready = vim.wait(900000, function() return require('intellij-lsp.progress').is_ready(client.id) end, 1000)
 check('import and indexing finished', ready)
+
+--- How many Run Test / Debug Test lenses Neovim holds for a buffer, i.e. shows in it.
+local function shown_test_lenses(buf)
+  local held = vim.fn.has('nvim-0.12') == 1
+    and vim.tbl_map(function(r) return r.lens end, vim.lsp.codelens.get({ bufnr = buf }))
+    or vim.lsp.codelens.get(buf)
+  local n = 0
+  for _, l in ipairs(held) do
+    if l.command and l.command.command == 'intellij.jvm.runTest' then n = n + 1 end
+  end
+  return n
+end
+-- Without entering the buffer again or editing it (NVIMLSP-22).
+check('first import: the test class opened during it shows its 8 lenses once it is done',
+  vim.wait(30000, function() return shown_test_lenses(first_buf) == 8 end, 200), shown_test_lenses(first_buf))
 
 local function panel_text()
   output._flush()

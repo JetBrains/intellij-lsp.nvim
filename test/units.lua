@@ -1163,6 +1163,92 @@ do
 end
 
 -- ---------------------------------------------------------------------------
+-- Lenses once the first import is done (NVIMLSP-22)
+-- ---------------------------------------------------------------------------
+-- A test file opened during a project's first import got no Run Test / Debug Test lenses until it
+-- was entered again: the server answered the request made at attach with none, and nothing asked
+-- again when the import was done. Through the real on_init and on_attach. The faux server, like
+-- 271.2085.0, has lenses only once its import is done, says so with `intellij/ready-for-test`, and
+-- sends no `workspace/codeLens/refresh`. Nothing enters the buffer or edits it.
+do
+  local function import_server(state)
+    return function(dispatch)
+      state.dispatch = dispatch
+      local next_id, exited = 0, false
+      return {
+        request = function(method, _, callback, notify_reply)
+          if exited then return false end
+          next_id = next_id + 1
+          local id = next_id
+          local function reply(result)
+            if notify_reply then notify_reply(id) end
+            callback(nil, result, id)
+          end
+          if method == 'initialize' then
+            reply({ capabilities = { codeLensProvider = { resolveProvider = false } } })
+          elseif method == 'textDocument/codeLens' then
+            state.asked = state.asked + 1
+            reply(state.imported and {
+              { range = { start = { line = 0, character = 6 }, ['end'] = { line = 0, character = 14 } },
+                command = { title = '$(play) Run Test', command = 'intellij.jvm.runTest', arguments = { { testId = 'p.T' } } } },
+            } or {})
+          elseif method == 'shutdown' then
+            reply(nil)
+          end
+          return true, id
+        end,
+        notify = function(method)
+          if exited then return false end
+          if method == 'exit' then
+            exited = true
+            dispatch.on_exit(0, 0)
+          end
+          return true
+        end,
+        is_closing = function() return exited end,
+        terminate = function() end,
+      }
+    end
+  end
+  local function held(buf)
+    if vim.fn.has('nvim-0.12') == 1 then return #vim.lsp.codelens.get({ bufnr = buf }) end
+    return #vim.lsp.codelens.get(buf)
+  end
+  --- Opens a test file on a server still importing, and lets the import finish.
+  local function open_and_import(name, cfg)
+    local state = { asked = 0, imported = false }
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_set_current_buf(buf)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'class T {}' })
+    vim.bo[buf].filetype = 'java'
+    local id = vim.lsp.start(vim.tbl_extend('force', client.config('/tmp/ijtest', cfg),
+      { name = name, cmd = import_server(state), root_dir = '/tmp' }), { bufnr = buf })
+    vim.wait(2000, function() local c = id and vim.lsp.get_client_by_id(id); return c and c.initialized end)
+    vim.wait(500, function() return false end, 50)
+    state.at_attach = { asked = state.asked, held = held(buf) }
+    state.imported = true
+    state.dispatch.notification('intellij/ready-for-test', vim.NIL)
+    vim.wait(2000, function() return held(buf) > 0 end, 20)
+    state.after = { asked = state.asked, held = held(buf) }
+    local c = id and vim.lsp.get_client_by_id(id)
+    if c then c:stop() end
+    vim.wait(2000, function() return vim.lsp.get_client_by_id(id) == nil end)
+    return state
+  end
+
+  local s = open_and_import('faux-intellij-import', {})
+  check('lenses after import: the lenses asked for at attach come back empty', s.at_attach.asked >= 1 and s.at_attach.held == 0,
+    vim.inspect(s.at_attach))
+  check('lenses after import: the buffer gets its lens without being entered again',
+    s.after.asked > s.at_attach.asked and s.after.held == 1, vim.inspect(s.after))
+
+  -- `run = false` turns lenses off, and the end of the import must not turn them on.
+  local off = open_and_import('faux-intellij-import-off', { run = false })
+  check('lenses after import: a buffer with lenses off is not asked for them', off.after.asked == 0 and off.after.held == 0,
+    vim.inspect(off.after))
+end
+
+-- ---------------------------------------------------------------------------
 -- gq / range formatting
 -- ---------------------------------------------------------------------------
 -- `gq` once did nothing: early bundles registered a `textDocument/rangeFormatting` handler without

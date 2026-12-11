@@ -371,6 +371,10 @@ function M.init_options(root_dir, cfg)
   }
 end
 
+--- Buffers whose lenses `setup_codelens` asks for itself, on 0.11. 0.12's provider keeps its own.
+--- @type table<integer, true>
+local lens_buffers = {}
+
 --- Code lenses for the buffer, i.e. the ▶ Run / 🐞 Debug lines above every main method.
 ---
 --- Same trap as inlay hints (see `setup_folding`'s neighbour below and the `inlay_hint.enable` call in
@@ -382,7 +386,8 @@ end
 --- (`runtime/lua/vim/lsp/codelens.lua`, `Provider:automatic_request`). So this deliberately does *not*
 --- drive refreshes itself -- a hand-rolled `BufEnter`/`TextChanged` autocmd would only race that
 --- debouncer and duplicate the round-trips. The older `vim.lsp.codelens.refresh({bufnr})` was exactly
---- such a one-shot, and is deprecated for removal in Neovim 0.13.
+--- such a one-shot, and is deprecated for removal in Neovim 0.13. Neither asks again when the first
+--- import ends, which changes the lenses but not the buffer; `refresh_codelens` below does.
 ---
 --- `enable` arrived with that reimplementation in 0.12, and this plugin supports 0.11+, so the older
 --- one-shot is the fallback there rather than a hard error on a missing field. On 0.11 it needs the
@@ -397,6 +402,7 @@ function M.setup_codelens(bufnr)
     return
   end
 
+  lens_buffers[bufnr] = true
   local group = vim.api.nvim_create_augroup('IntellijLspCodeLens' .. bufnr, { clear = true })
   vim.api.nvim_create_autocmd({ 'BufEnter', 'InsertLeave', 'TextChanged' }, {
     group = group,
@@ -409,6 +415,36 @@ function M.setup_codelens(bufnr)
   -- The buffer that was already open when the server attached never sees BufEnter.
   pcall(vim.lsp.codelens.refresh, { bufnr = bufnr })
 end
+
+--- Asks again for the lenses in every buffer that shows this client's, as a `workspace/codeLens/refresh`
+--- from the server would. Runs on `intellij/ready-for-test`, which the server sends once per session,
+--- when the first import is done and the index flushed.
+---
+--- A file opened during a project's first import got no Run Test / Debug Test lenses until it was
+--- entered again (NVIMLSP-22). Its lenses are asked for at attach, and the server answers from the
+--- project as it stands: before the import has put JUnit on the classpath no method is a test, and
+--- the reply is empty. Nothing asked again once the import was done. On 0.11 the autocmd above asks
+--- on BufEnter and after an edit, and 0.12's provider asks after an edit only. 271.2085.0 sends no
+--- refresh. The server at main sends one after each index update, but only to a client that
+--- advertises `workspace.codeLens.refreshSupport`, as 0.12 does and 0.11 does not.
+---
+--- On 0.12 this is Neovim's own handler for that refresh, which asks again where the provider holds
+--- this client, so a buffer with lenses off stays off. 0.11 has none, and asks again in the buffers
+--- `setup_codelens` set up.
+--- @param client_id integer
+function M.refresh_codelens(client_id)
+  local handler = vim.lsp.codelens.enable and vim.lsp.handlers['workspace/codeLens/refresh']
+  if handler then
+    pcall(handler, nil, nil, { method = 'workspace/codeLens/refresh', client_id = client_id })
+    return
+  end
+  local client = vim.lsp.get_client_by_id(client_id)
+  for bufnr in pairs(client and client.attached_buffers or {}) do
+    if lens_buffers[bufnr] then pcall(vim.lsp.codelens.refresh, { bufnr = bufnr }) end
+  end
+end
+
+progress.on_ready(function(client_id) M.refresh_codelens(client_id) end)
 
 --- Folds driven by the server's `textDocument/foldingRange`.
 ---
