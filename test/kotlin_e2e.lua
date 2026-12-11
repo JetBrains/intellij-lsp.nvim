@@ -32,6 +32,8 @@ vim.fn.writefile({
   'class Greeter(private val name: String) {',
   '    fun greet(): String = "Hello, $name!"',
   '}',
+  '',
+  'fun label(text: String, width: Int = 10): String = text',
 }, root .. '/src/main/java/com/example/Greeter.kt')
 vim.fn.writefile({
   'package com.example',
@@ -146,6 +148,42 @@ local c = client:request_sync('textDocument/completion', {
 }, 30000, bufnr)
 local items = c and c.result and (c.result.items or c.result)
 check('kotlin completion', items and #items > 0)
+
+-- NVIMLSP-18: signature help after an argument in a call with no `)` yet, which is how every call
+-- looks while it is typed in Neovim. The server answers null there; the plugin asks again.
+vim.api.nvim_set_current_buf(bufnr)
+vim.api.nvim_buf_set_lines(bufnr, 5, 5, false, { '' })
+local function signature_at_end(text)
+  vim.api.nvim_buf_set_lines(bufnr, 5, 6, false, { text })
+  local s = client:request_sync('textDocument/signatureHelp', {
+    textDocument = vim.lsp.util.make_text_document_params(bufnr),
+    position = { line = 5, character = #text },
+  }, 30000, bufnr)
+  return s and s.result ~= vim.NIL and s.result and s.result.signatures and s.result.signatures[1]
+end
+local sig = signature_at_end('    label("a"')
+check('signature help after an argument in an unclosed call',
+  sig and sig.label:find('^label%(') and sig.activeParameter == 0, vim.inspect(sig))
+sig = signature_at_end('    label("a", greeter.greet()')
+check('the outer call, not the inner one, after a nested call',
+  sig and sig.label:find('^label%(') and sig.activeParameter == 1, vim.inspect(sig))
+
+-- The reporter's path: <C-s> in Insert mode, which leaves the cursor after the argument. On 0.12
+-- Neovim drops a reply whose position is not the cursor's, so this checks the popup itself.
+-- 'virtualedit' puts the cursor there in Normal mode; Insert mode eats headless output.
+vim.api.nvim_buf_set_lines(bufnr, 5, 6, false, { '    label("a"' })
+vim.o.virtualedit = 'onemore'
+vim.api.nvim_win_set_cursor(0, { 6, #'    label("a"' })
+local function popup()
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(w).relative ~= '' then
+      return table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(w), 0, -1, false), '\n')
+    end
+  end
+end
+vim.lsp.buf.signature_help()
+vim.wait(30000, function() return popup() ~= nil end, 50)
+check('the signature popup opens', (popup() or ''):find('label(text: String', 1, true) ~= nil, popup())
 
 print('')
 print(failures == 0 and 'ALL KOTLIN CHECKS PASSED' or (failures .. ' KOTLIN CHECK(S) FAILED'))

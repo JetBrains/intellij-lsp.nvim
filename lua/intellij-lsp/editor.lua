@@ -101,6 +101,221 @@ function M.setup_signature_help(client, bufnr, cfg)
   })
 end
 
+--- Closing bracket -> the openers it closes. `}` also ends a `${...}` string template.
+local CLOSES = { [')'] = { ['('] = true }, [']'] = { ['['] = true }, ['}'] = { ['{'] = true, ['${'] = true } }
+
+--- Where the argument being typed starts, in Kotlin source that ends at the cursor: the first
+--- token after the innermost unclosed `(` or `[`, or after the last comma at that level.
+---
+--- This is a position where the server's Kotlin provider finds the call. The cursor is not one if
+--- the call has no closing parenthesis yet (NVIMLSP-18). The provider takes the token *at* the
+--- offset and walks up to its argument list. In `println(1`, with the cursor at the end, that token
+--- is the line break, which the parser leaves outside the list it could not close, so the answer is
+--- null. Java's provider steps back to the previous token, and Kotlin's does not. After `(` or `,`
+--- it works, because the parser keeps the whitespace inside the list while it waits for an
+--- argument.
+---
+--- The token before the cursor would not do. In `println(greeter.greet()` it is the inner `)`,
+--- which belongs to `greet`'s list. In `label(listOf<Int>()` the provider stops at the `>`, which is
+--- in a type argument list. The start of the argument is inside the outer list at any nesting. It
+--- also has the same commas before it as the cursor, and those are how the provider picks the
+--- active parameter.
+---
+--- The scan skips strings, string templates, character literals, backquoted names and comments,
+--- including nested block comments. A `<` counts as a bracket only straight after a name, and a
+--- comma inside it counts only if its `>` is missing. That way `a<b, c` keeps its comma and
+--- `mapOf<String, Int>(` loses it.
+--- @param lines string[] the buffer from its first line, the last one cut at the cursor
+--- @return integer? row 0-based index into `lines`; nil when the cursor is not in an argument list
+--- @return integer? col 0-based byte column
+function M.argument_start(lines)
+  local text = table.concat(lines, '\n')
+  local n = #text
+  local sub = string.sub
+  -- Open brackets, strings and templates, innermost last. A bracket's `arg` is the offset its
+  -- current argument starts at, nil until a token arrives. A `<` keeps the `arg` to restore.
+  local stack = {}
+
+  -- The innermost entry that owns commas: anything but a `<`.
+  local function frame()
+    for k = #stack, 1, -1 do
+      if stack[k].kind ~= '<' then return stack[k] end
+    end
+  end
+  local function token_at(i)
+    local f = frame()
+    if f and not f.arg then f.arg = i end
+  end
+
+  local i = 1
+  while i <= n do
+    local top = stack[#stack]
+    local kind = top and top.kind
+    local c = sub(text, i, i)
+    local c2 = sub(text, i, i + 1)
+    if kind == '"' or kind == '"""' then
+      if c == '\\' and kind == '"' then
+        i = i + 2
+      elseif c2 == '${' then
+        stack[#stack + 1] = { kind = '${' }
+        i = i + 2
+      elseif kind == '"' and (c == '"' or c == '\n') then
+        -- A plain string cannot span lines, so a line break ends one that lacks its closing quote.
+        stack[#stack] = nil
+        i = i + 1
+      elseif kind == '"""' and sub(text, i, i + 2) == '"""' then
+        stack[#stack] = nil
+        i = i + 3
+      else
+        i = (text:find('[\\"$\n]', i + 1) or n + 1)
+      end
+    elseif c:find('^%s') then
+      i = text:find('%S', i) or n + 1
+    elseif c2 == '//' then
+      local eol = text:find('\n', i, true)
+      if not eol then return nil end
+      i = eol + 1
+    elseif c2 == '/*' then
+      local depth, j = 1, i + 2
+      while depth > 0 do
+        local open, close = text:find('/*', j, true), text:find('*/', j, true)
+        if not close then return nil end
+        if open and open < close then
+          depth, j = depth + 1, open + 2
+        else
+          depth, j = depth - 1, close + 2
+        end
+      end
+      i = j
+    elseif c == '"' then
+      token_at(i)
+      local raw = sub(text, i, i + 2) == '"""'
+      stack[#stack + 1] = { kind = raw and '"""' or '"' }
+      i = i + (raw and 3 or 1)
+    elseif c == "'" or c == '`' then
+      -- A character literal or a backquoted name, on one line. An unfinished one is a lone token.
+      token_at(i)
+      local from = (c == "'" and sub(text, i + 1, i + 1) == '\\') and i + 3 or i + 2
+      local close = text:find(c, from, true)
+      local eol = text:find('\n', i, true) or n + 1
+      i = (close and close < eol) and close + 1 or i + 1
+    elseif c == '(' or c == '[' or c == '{' then
+      token_at(i)
+      stack[#stack + 1] = { kind = c }
+      i = i + 1
+    elseif CLOSES[c] then
+      -- Close the nearest matching opener, along with any brackets left open inside it, but never
+      -- across a string. A closer with nothing to match is a plain token.
+      local k = #stack
+      while k > 0 and not CLOSES[c][stack[k].kind] and stack[k].kind ~= '"' and stack[k].kind ~= '"""' do
+        k = k - 1
+      end
+      if k > 0 and CLOSES[c][stack[k].kind] then
+        for j = #stack, k, -1 do stack[j] = nil end
+      else
+        token_at(i)
+      end
+      i = i + 1
+    elseif c == '<' and sub(text, i - 1, i - 1):find('^[%w_]') then
+      local f = frame()
+      stack[#stack + 1] = { kind = '<', saved = f and f.arg }
+      i = i + 1
+    elseif c == '>' and kind == '<' and sub(text, i - 1, i - 1) ~= '-' then
+      stack[#stack] = nil
+      local f = frame()
+      if f then f.arg = top.saved end
+      i = i + 1
+    elseif c == ',' then
+      local f = frame()
+      if f then f.arg = nil end
+      i = i + 1
+    else
+      token_at(i)
+      i = c:find('^[%w_]') and (text:find('[^%w_]', i) or n + 1) or i + 1
+    end
+  end
+
+  local top = stack[#stack]
+  if top and (top.kind == '"' or top.kind == '"""') then return nil end
+  local f = frame()
+  if not (f and (f.kind == '(' or f.kind == '[') and f.arg) then return nil end
+
+  local start = 1
+  for row, line in ipairs(lines) do
+    if f.arg < start + #line then return row - 1, f.arg - start end
+    start = start + #line + 1
+  end
+end
+
+--- @param result any
+--- @return boolean
+local function has_signatures(result)
+  return type(result) == 'table' and type(result.signatures) == 'table' and #result.signatures > 0
+end
+
+--- The request to send again when Kotlin signature help came back empty, or nil when there is
+--- none to send: `params` with its position moved to `argument_start`.
+--- @param params table the request's params
+--- @param ctx table the reply's handler context
+--- @param encoding string the client's offset encoding
+--- @return table?
+function M.signature_retry_params(params, ctx, encoding)
+  local bufnr = ctx and ctx.bufnr
+  local pos = type(params) == 'table' and params.position
+  if not (bufnr and pos and vim.api.nvim_buf_is_loaded(bufnr)) then return nil end
+  if vim.bo[bufnr].filetype ~= 'kotlin' then return nil end
+  -- The buffer has changed since the question, so the position no longer points into this text.
+  if ctx.version ~= nil and vim.lsp.util.buf_versions[bufnr] ~= ctx.version then return nil end
+
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, pos.line + 1, false)
+  if #lines ~= pos.line + 1 then return nil end
+  local ok, col = pcall(vim.str_byteindex, lines[#lines], encoding, pos.character, false)
+  if not ok then return nil end
+  lines[#lines] = lines[#lines]:sub(1, col)
+
+  local row, byte_col = M.argument_start(lines)
+  if not row then return nil end
+  local character = vim.str_utfindex(lines[row + 1], encoding, byte_col, false)
+  return vim.tbl_extend('force', params, { position = { line = row, character = character } })
+end
+
+--- Asks again at the start of the argument when Kotlin signature help comes back empty. That
+--- happens in a call with no closing parenthesis yet, unless the cursor is right after `(` or `,`
+--- (NVIMLSP-18). Neovim inserts no closing parenthesis, so every call is in that state while it is
+--- typed.
+---
+--- The caller gets the second answer, delivered with the context of its own request. Neovim 0.12
+--- drops a signature reply whose position is not the cursor's, and the question was about the
+--- cursor anyway. Errors and non-empty answers pass through untouched. A second empty answer
+--- passes the first one on.
+---
+--- Wraps `request` on the client instance, like `client.install_response_fixes`, so the retry covers
+--- `vim.lsp.buf.signature_help` and any plugin that asks through the client.
+--- @param client vim.lsp.Client
+function M.install_signature_retry(client)
+  local orig_request = client.request
+  client.request = function(self, method, params, handler, bufnr, ...)
+    -- A nil handler is resolved the way `Client:request` would, so behaviour is unchanged.
+    local h = method == 'textDocument/signatureHelp'
+      and (handler or (self.handlers and self.handlers[method]) or vim.lsp.handlers[method])
+    if not h then
+      return orig_request(self, method, params, handler, bufnr, ...)
+    end
+    return orig_request(self, method, params, function(err, result, ctx, config)
+      local retry = not err and not has_signatures(result)
+        and M.signature_retry_params(params, ctx, self.offset_encoding or 'utf-16')
+      if retry then
+        local sent = orig_request(self, method, retry, function(err2, result2)
+          if not err2 and has_signatures(result2) then result = result2 end
+          return h(err, result, ctx, config)
+        end, ctx.bufnr)
+        if sent then return end
+      end
+      return h(err, result, ctx, config)
+    end, bufnr, ...)
+  end
+end
+
 -- ---------------------------------------------------------------------------
 -- Type and call hierarchy
 -- ---------------------------------------------------------------------------

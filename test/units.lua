@@ -5443,5 +5443,91 @@ check('diagnostics: ...because it no longer sees the server\'s diagnosticProvide
   pushed_to and not pushed_to:supports_method('textDocument/diagnostic'))
 stop_pushed()
 
+-- NVIMLSP-18: Kotlin signature help is null after an argument in a call with no `)` yet, so the
+-- plugin asks again where the argument starts.
+;(function()
+local editor = require('intellij-lsp.editor')
+-- `|` marks where the argument starts; the cursor is at the end of the text.
+local function lands(marked)
+  local at = marked:find('|', 1, true)
+  local lines = vim.split(marked:sub(1, at - 1) .. marked:sub(at + 1), '\n', { plain = true })
+  local before = vim.split(marked:sub(1, at - 1), '\n', { plain = true })
+  local row, col = editor.argument_start(lines)
+  check('argument start: ' .. marked, row == #before - 1 and col == #before[#before],
+    tostring(row) .. ':' .. tostring(col))
+end
+for _, marked in ipairs({
+  '    println(|1', '    label(|"a"', '    maxOf(1, |2', '    println(|1 ',
+  -- The token before the cursor is in an inner list, a type argument list or an index.
+  '    println(|greeter.greet()', '    label("a", |listOf<Int>()', '    label(|arrayOf("a")[0]',
+  '    label(|run { "a" }', '    label("a", |{ x -> x }', '    foo(1, bar(|2',
+  -- A comma counts only at the call's own level.
+  '    label(|mapOf<String, Int>()', '    label(a<b, |c', '    label(|f<(Int) -> Unit, String>()',
+  '    label(|"a, ${f(1, 2)} )"', "    label(|','", '    label(|`a, b`', '    label(|"""a ( , """',
+  '    label(/* ( , */ |x', '    label(|x /* /* ) */ , */', '    label( // (,\n        |x',
+  '    label(\n        "a",\n        |listOf(1, 2)', '    a[|1',
+}) do lands(marked) end
+for _, text in ipairs({
+  '    label(', '    label("a", ', '    label(x) ', '    run { x', '    label(run { x',
+  '    label("a ', '    label("${x', '    label(1 // c', '    label(1 /* c', 'fun f() = 1',
+}) do
+  check('no argument start: ' .. text, editor.argument_start(vim.split(text, '\n', { plain = true })) == nil)
+end
+
+-- The retry, against a stub client that answers from a script.
+local sh_buf = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_lines(sh_buf, 0, -1, false, { 'fun main() {', '    val s = "ä"', '    label(s, "ä"', '}' })
+vim.bo[sh_buf].filetype = 'kotlin'
+local LABEL = { signatures = { { label = 'label(text: String, width: Int = 10): String' } }, activeSignature = 0 }
+local sent, answers
+-- Set to answer as if the buffer had changed since the question.
+local stale = false
+local sh_client = {
+  offset_encoding = 'utf-16', handlers = {},
+  request = function(_, method, params, h, bufnr)
+    sent[#sent + 1] = { method = method, params = params }
+    local version = vim.lsp.util.buf_versions[bufnr] + (stale and 1 or 0)
+    h(nil, table.remove(answers, 1), { bufnr = bufnr, params = params, version = version })
+    return true, #sent
+  end,
+}
+editor.install_signature_retry(sh_client)
+local function ask(position, replies)
+  sent, answers = {}, replies
+  local got
+  sh_client:request('textDocument/signatureHelp',
+    { textDocument = { uri = vim.uri_from_bufnr(sh_buf) }, position = position },
+    function(err, result, ctx) got = { err = err, result = result, ctx = ctx } end, sh_buf)
+  return got
+end
+-- `"ä"` is 3 UTF-16 units and 4 bytes: the retry goes to the UTF-16 column of `"`, 13.
+local got = ask({ line = 2, character = 16 }, { vim.NIL, LABEL })
+check('an empty answer is asked again at the argument start',
+  #sent == 2 and sent[2].params.position.line == 2 and sent[2].params.position.character == 13,
+  vim.inspect(sent[2] and sent[2].params.position))
+check('the retry keeps the rest of the params', sent[2] and sent[2].params.textDocument.uri == vim.uri_from_bufnr(sh_buf))
+check('the caller gets the second answer', got and got.result == LABEL, vim.inspect(got and got.result))
+check('under its own request context', got and got.ctx.params.position.character == 16,
+  vim.inspect(got and got.ctx.params.position))
+got = ask({ line = 2, character = 16 }, { { signatures = {} }, vim.NIL })
+check('an empty second answer passes the first on', #sent == 2 and got and type(got.result) == 'table' and #got.result.signatures == 0,
+  vim.inspect(got and got.result))
+got = ask({ line = 2, character = 16 }, { LABEL })
+check('a non-empty answer is not asked again', #sent == 1 and got and got.result == LABEL)
+got = ask({ line = 2, character = 4 }, { vim.NIL })
+check('no retry outside an argument list', #sent == 1 and got and got.result == vim.NIL)
+vim.bo[sh_buf].filetype = 'java'
+got = ask({ line = 2, character = 16 }, { vim.NIL })
+check('no retry outside Kotlin', #sent == 1 and got and got.result == vim.NIL)
+vim.bo[sh_buf].filetype = 'kotlin'
+-- Once the buffer has changed, the position no longer points into the text being scanned.
+stale = true
+got = ask({ line = 2, character = 16 }, { vim.NIL })
+stale = false
+check('no retry once the buffer has changed', #sent == 1 and got and got.result == vim.NIL)
+got = ask({ line = 2, character = 16 }, { nil, LABEL })
+check('a nil answer is asked again too', #sent == 2 and got and got.result == LABEL)
+end)()
+
 print(failures == 0 and '\nALL UNIT CHECKS PASSED' or ('\n' .. failures .. ' UNIT CHECK(S) FAILED'))
 vim.cmd(failures == 0 and 'qa!' or 'cq!')

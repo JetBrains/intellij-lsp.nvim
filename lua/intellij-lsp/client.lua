@@ -1008,6 +1008,8 @@ function M.config(root_dir, cfg, consent)
       -- codicon markup, which Neovim renders literally. Stripped in the response rather than at
       -- display time, because `vim.lsp.codelens` owns the rendering and offers no hook into it.
       M.install_response_fixes(client)
+      -- Kotlin signature help is empty after an argument in a call with no `)` yet (NVIMLSP-18).
+      require('intellij-lsp.editor').install_signature_retry(client)
       -- A parked (unlicensed) server refuses every feature request; keep that out of the editor.
       licensing.install_quiet(client)
       -- ...and say so on the first line, since an editor that stays quiet looks broken.
