@@ -499,12 +499,44 @@ function M.use_insert_ranges(result)
   end
 end
 
+--- Whether Neovim's completion keeps a client's previous items when a new reply from it lands.
+---
+--- 0.11 builds the new menu from every item already in it, then appends the reply's items. Nothing
+--- is replaced or filtered. This server marks short-prefix results incomplete, so typing after
+--- `java.` asks again on every key. On 0.11 the items for `java.` stayed in front of those for
+--- `java.u`, `java.time` among them, and with `noinsert` the first was selected, so Enter inserted
+--- an import nobody typed. Each reply also added a duplicate of the matching items. 0.12 drops the
+--- previous items of each client that answered. Exported so test/units.lua can run either path.
+M._merges_stale_items = vim.fn.has('nvim-0.12') == 0
+
+--- Takes this client's items out of the open completion menu, just before Neovim 0.11 merges its
+--- new reply into it, so the reply replaces them as it does on 0.12 (`_merges_stale_items`).
+---
+--- Only for a reply with items. A cancelled request is answered too, and Neovim adds nothing for
+--- it, so dropping the items then would close the menu until the next reply.
+--- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
+--- @param client_id integer
+function M.drop_stale_menu_items(result, client_id)
+  if not M._merges_stale_items or type(result) ~= 'table' then return end
+  local items = result.items or result
+  if type(items) ~= 'table' or #items == 0 then return end
+  if vim.fn.pumvisible() == 0 or vim.api.nvim_get_mode().mode:sub(1, 1) ~= 'i' then return end
+  local menu = vim.fn.complete_info({ 'items' }).items or {}
+  local keep = vim.tbl_filter(function(item)
+    return vim.tbl_get(item, 'user_data', 'nvim', 'lsp', 'client_id') ~= client_id
+  end, menu)
+  -- The column does not matter: Neovim calls `complete()` with its own one straight after.
+  if #keep < #menu then vim.fn.complete(vim.fn.col('.'), keep) end
+end
+
 --- Every fix a completion result needs, in order: `rebase_as_is_indent` reads `range`.
 --- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
 --- @param bufnr integer
-function M.fix_completion(result, bufnr)
+--- @param client_id integer
+function M.fix_completion(result, bufnr, client_id)
   M.use_insert_ranges(result)
   M.rebase_as_is_indent(result, bufnr)
+  if client_id then M.drop_stale_menu_items(result, client_id) end
 end
 
 --- Strips VS Code's codicon markup (`$(play) Run`) from every lens title in a codeLens result.
@@ -575,7 +607,7 @@ function M.install_response_fixes(client)
       return orig_request(self, method, params, handler, bufnr, ...)
     end
     return orig_request(self, method, params, function(err, result, ctx, ...)
-      fix(result, ctx and ctx.bufnr or bufnr or 0)
+      fix(result, ctx and ctx.bufnr or bufnr or 0, self.id)
       return h(err, result, ctx, ...)
     end, bufnr, ...)
   end

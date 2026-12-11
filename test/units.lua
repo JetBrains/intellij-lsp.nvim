@@ -903,6 +903,8 @@ if not (lsp_client and lsp_client.initialized) then
   check('faux LSP client starts', false, 'client did not initialize')
 else
   client.setup_completeopt({})
+  -- The response fixes a real client gets in `on_init`; this one is started bare.
+  client.install_response_fixes(lsp_client)
   vim.lsp.completion.enable(true, client_id, lsp_buf, { autotrigger = true })
 
   -- Baseline: the server's own trigger set means letters send nothing.
@@ -920,9 +922,11 @@ else
   -- `<C-r>=` pumps the debounce timer without leaving insert mode; `feedkeys` with 'x' would drop
   -- to normal mode first, and the callback deliberately bails outside insert.
   local pum_after_word
+  local menus = {}
   _G._units_pump = function()
     vim.wait(250)
     pum_after_word = vim.fn.pumvisible()
+    menus[#menus + 1] = vim.tbl_map(function(i) return i.word end, vim.fn.complete_info({ 'items' }).items)
     return ''
   end
 
@@ -935,6 +939,8 @@ else
   check('menu is still open after "ut"', pum_after_word == 1, pum_after_word)
   local final = vim.api.nvim_buf_get_lines(lsp_buf, 0, -1, false)
   check('the dotted candidate can be accepted', final[1] == 'import java.util', vim.inspect(final))
+  -- Each reply replaces the last: no `java.time` left over from `java.`, and no duplicates.
+  check('a new reply replaces the menu', vim.deep_equal(menus[#menus], { 'java.util' }), vim.inspect(menus))
 
   -- Bare identifier, no dot anywhere: the in-scope-variable case.
   requests = {}
