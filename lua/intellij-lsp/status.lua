@@ -363,18 +363,31 @@ end
 --- @type string|nil
 local legacy_pending = nil
 
+--- The client `legacy_pending` was queued for.
+--- @type integer|nil
+local legacy_owner = nil
+
 --- Echoes `line` on 0.11, after `LEGACY_COALESCE_MS`, unless a later line replaces it first.
 ---
 --- Cut to `v:echospace`, because a line that wraps is two lines, and two lines in a one-line message
 --- area is the hit-enter prompt this whole path exists to avoid.
+---
+--- Every client shares the one pending line, since they share the one message area. A cancel that
+--- names a client only drops a line queued for that client: a client that stops would otherwise
+--- throw away another client's line, and when that line is the closing "Ready" nothing ever
+--- replaces the "Indexing" line left on screen.
 --- @param line string|nil nil cancels a pending echo
-function M._legacy_echo(line)
+--- @param owner integer|nil the client the line is for, or whose line to cancel; nil cancels any
+function M._legacy_echo(line, owner)
+  if line == nil and owner ~= nil and owner ~= legacy_owner then return end
   local scheduled = legacy_pending ~= nil
   legacy_pending = line
+  legacy_owner = line and owner or nil
   if scheduled or line == nil then return end
   vim.defer_fn(function()
     local text = legacy_pending
     legacy_pending = nil
+    legacy_owner = nil
     if not text then return end
     local space = vim.v.echospace
     if space > 1 and vim.fn.strdisplaywidth(text) > space then
@@ -400,7 +413,7 @@ local function report(client_id)
 
   if not M._progress_messages then
     st.msg_id = true
-    M._legacy_echo(M._legacy_line(text, percent))
+    M._legacy_echo(M._legacy_line(text, percent), client_id)
     return
   end
 
@@ -515,7 +528,7 @@ local function finish(client_id, final, announced)
   if not st or not st.msg_id then return end
 
   if not M._progress_messages then
-    M._legacy_echo(final and not announced and M._legacy_line(final) or nil)
+    M._legacy_echo(final and not announced and M._legacy_line(final) or nil, client_id)
     st.msg_id = nil
     sync_dots()
     return

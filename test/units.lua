@@ -2496,6 +2496,93 @@ do
   vim.lsp.get_client_by_id, vim.api.nvim_echo = real_get, real_echo
 end
 
+-- Regression: on 0.11 every client shares the one pending echo, and a client that stopped cancelled
+-- it whoever it was for. Another client's line queued within the 100 ms coalescing window around
+-- the exit was lost; when that line was its closing "Ready", the "Indexing" line before it stayed on
+-- screen with nothing left to replace it. Percentages keep the dots timer from re-echoing a dropped
+-- line, which would hide the loss.
+do
+  local progress_mod = require('intellij-lsp.progress')
+  local real_get, real_echo, real_notify = vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify
+  local real_flag = status._progress_messages
+  status._progress_messages = false
+  local ids, echoes = {}, {}
+  vim.lsp.get_client_by_id = function(id) return ids[id] and { name = client.NAME, initialized = true } or nil end
+  vim.api.nvim_echo = function(chunks) table.insert(echoes, chunks[1][1]) return 1 end
+  vim.notify = function() end
+  status.setup_autocmds()
+
+  local function fire(id, kind, message, percentage)
+    vim.api.nvim_exec_autocmds('LspProgress', { data = { client_id = id, params = {
+      token = 'shared' .. id, value = { kind = kind, title = 'Indexing', message = message, percentage = percentage },
+    } } })
+  end
+  local function pause(ms) vim.wait(ms, function() return false end) end
+  -- On a libuv timer, the fast context `on_exit` runs in.
+  local function in_fast(fn)
+    local t = vim.uv.new_timer()
+    t:start(0, 0, function() t:close(); fn() end)
+  end
+  local function echoed(text)
+    for _, e in ipairs(echoes) do if e:find(text, 1, true) then return true end end
+    return false
+  end
+  local function open(a, b)
+    ids[a], ids[b] = true, true
+    fire(a, 'begin', 'A', 10); fire(b, 'begin', 'B', 10)
+    pause(150)
+    echoes = {}
+  end
+
+  -- B's report is already queued on the main loop when A's `on_exit` runs, so it lands between that
+  -- and the reset `on_exit` defers.
+  open(4601, 4602)
+  in_fast(function()
+    vim.schedule(function() fire(4602, 'report', 'B-update', 50) end)
+    status.reset(4601)
+  end)
+  vim.wait(300, function() return echoed('B-update') end, 10)
+  check('shared echo: a report queued before another client exits is shown', echoed('B-update'), vim.inspect(echoes))
+
+  open(4611, 4612)
+  fire(4612, 'report', 'B-update', 50)
+  pause(20)
+  in_fast(function() status.reset(4611) end)
+  vim.wait(300, function() return echoed('B-update') end, 10)
+  check('shared echo: another client exiting keeps a pending report', echoed('B-update'), vim.inspect(echoes))
+
+  open(4621, 4622)
+  progress_mod.handlers()['intellij/ready-for-test'](nil, nil, { client_id = 4622 })
+  fire(4622, 'begin', 'B-round', 40)
+  pause(150)
+  echoes = {}
+  fire(4622, 'end')
+  pause(20)
+  in_fast(function() status.reset(4621) end)
+  vim.wait(300, function() return echoed('Ready') end, 10)
+  check('shared echo: another client exiting keeps a pending Ready', echoed('Ready'), vim.inspect(echoes))
+
+  -- A client's own pending line still goes with it: a dead client has nothing left to report.
+  ids[4631] = true
+  fire(4631, 'begin', 'A', 10)
+  pause(150)
+  echoes = {}
+  fire(4631, 'report', 'A-update', 50)
+  pause(20)
+  in_fast(function() status.reset(4631) end)
+  pause(200)
+  check('shared echo: an exiting client cancels its own pending line', #echoes == 0, vim.inspect(echoes))
+
+  status.teardown_autocmds()
+  for id in pairs(ids) do
+    status.reset(id)
+    progress_mod.reset(id)
+  end
+  pause(150)
+  status._progress_messages = real_flag
+  vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
+end
+
 -- SIGKILL from outside is nearly always the OOM killer; Neovim's own exit message only names the signal.
 check('killed: no message for a normal exit', client._killed_message(nil, 1400) == nil)
 check('killed: no message for SIGTERM', client._killed_message(15, 1400) == nil)
