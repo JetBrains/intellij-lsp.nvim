@@ -538,7 +538,7 @@ git
     Register `:IntellijGitStatus` and `:IntellijGitDiff`. Default: true.
 
 run
-    Run the main class at the cursor with <leader>rr. Needs nvim-dap.
+    Run the main at the cursor with <leader>rr. Needs nvim-dap.
     Default: true.
 
 test
@@ -600,13 +600,13 @@ debug
 :IntellijGitDiff [rev]           Side-by-side diff against the index, or `rev`.
 :IntellijGitLog [rev-range]      Browse and filter the commit log.
 :IntellijGitBranches             List branches and switch between them.
-:IntellijLspRun                  Run the main class at the cursor.
+:IntellijLspRun                  Run the main at the cursor.
 :IntellijLspRunStop              Stop the running program.
 :IntellijLspTest                 Run the test at the cursor: the method
                                 around it, else its class.
 :IntellijLspTestDebug            Debug the test at the cursor.
 :IntellijLspTestLast             Run the last test run again.
-:IntellijLspDebug                Debug the main class at the cursor.
+:IntellijLspDebug                Debug the main at the cursor.
 :IntellijLspDebugStop            End the debug session.
 :IntellijLspBreakpointToggle      Set a breakpoint on this line.
 :IntellijLspBreakpointCondition   Set a conditional breakpoint on this line.
@@ -658,10 +658,12 @@ compiler itself would say, run `:IntellijLspCompilationErrors`.
 7. Running and debugging                              *intellij-lsp-run-debug*
 
 Put the cursor inside a class with a `main` method and press <leader>rr to
-run it, or <leader>rd to debug it. Running and debugging need
-https://github.com/mfussenegger/nvim-dap.
+run it, or <leader>rd to debug it. In Kotlin, a top-level `fun main` runs
+from anywhere in its file outside a class that has a `main` of its own, as
+do a `main` in an `object` and a `@JvmStatic main` in a companion object.
+Running and debugging need https://github.com/mfussenegger/nvim-dap.
 
-    <leader>rr    run the main class at the cursor
+    <leader>rr    run the main at the cursor
     <leader>rl    run the code lens on the current line
     <leader>rt    run the test at the cursor (the method, else its class)
     <leader>dt    debug the test at the cursor

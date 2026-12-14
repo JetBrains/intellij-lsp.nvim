@@ -213,9 +213,9 @@ line. Failed tests also go to the quickfix list (`:copen`), each on the line tha
 | `<leader>ws` | search workspace symbols (classes, methods, fields) |
 | `(` or `,` (insert mode) | opens the parameter popup for the call being typed |
 | `gra` | IntelliJ's intentions and quick fixes; variants and live templates are handled in place |
-| `<leader>rr` | run the main class at the cursor |
+| `<leader>rr` | run the main at the cursor: of its class, else the file's top-level Kotlin `main` |
 | `<leader>rl` | run the code lens on the current line (Run / Debug above a `main`, Run Test / Debug Test above a test) |
-| `<leader>rd` | debug the class at the cursor |
+| `<leader>rd` | debug the main at the cursor, as `<leader>rr` picks it |
 | `<leader>rt` | run the test at the cursor: the test method around it, else its class |
 | `<leader>dt` | debug the test at the cursor |
 | `<leader>rT` | run the last test run again |

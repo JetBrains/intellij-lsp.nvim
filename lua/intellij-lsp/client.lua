@@ -1222,7 +1222,7 @@ function M.config(root_dir, cfg, consent)
         if prefix then
           vim.keymap.set('n', prefix .. 'rr', function() require('intellij-lsp.run').run_at_cursor() end, {
             buffer = bufnr,
-            desc = 'IntelliJ: run the main class at the cursor',
+            desc = 'IntelliJ: run the main at the cursor',
           })
           vim.keymap.set('n', prefix .. 'rl', function() vim.lsp.codelens.run() end, {
             buffer = bufnr,

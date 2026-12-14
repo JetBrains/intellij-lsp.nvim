@@ -267,12 +267,81 @@ local function register_lens_command()
   end
 end
 
---- The innermost class enclosing the cursor, fully qualified.
+--- Symbol kinds that compile to a JVM class of their own, and so can hold a `main`: class, enum,
+--- interface, Kotlin's `object` (a companion too) and data class (`Struct`).
+local CLASS_KINDS = { [5] = true, [10] = true, [11] = true, [19] = true, [23] = true }
+
+--- Whether LSP position `p` lies within `range`, both ends included.
+local function within(range, p)
+  local s, e = range.start, range['end']
+  return (p.line > s.line or (p.line == s.line and p.character >= s.character))
+    and (p.line < e.line or (p.line == e.line and p.character <= e.character))
+end
+
+--- The `main` to run for a cursor position, from the server's Run lenses.
 ---
---- `documentSymbol`'s class nodes carry no package for Java -- only Kotlin's symbol tree does -- so a
---- `package` declaration read from the buffer is prepended by hand. Left unqualified, `mainClass`
---- still reaches the launched command line, and the failure moves from "wrong class" to a JVM
---- `Could not find or load main class` once the process is already up.
+--- A lens names the JVM class the server launches for that `main`: `com.example.MainKt` for a Kotlin
+--- top-level one (`@file:JvmName` respected), the class around a companion's `@JvmStatic main`, a
+--- Java class with its package. The symbol tree gives none of these: on 271.2085.0 a Kotlin class
+--- node holds its short name, and a top-level function has no class node at all.
+---
+--- Of the classes around the cursor, the innermost with a `main` inside it wins; outside all of them,
+--- the file's top-level `main`. A `main` nested deeper loses to a shallower one in the same class:
+--- `Outer`'s own over its nested class's, a companion's for the class that holds it.
+--- @param symbols table[] the `textDocument/documentSymbol` tree
+--- @param lenses table[]|nil the `textDocument/codeLens` result
+--- @param pos { line: integer, character: integer } the cursor, 0-based
+--- @return { mainClass: string, tool: string|nil }|nil the lens's arguments
+function M._main_at(symbols, lenses, pos)
+  local classes = {}
+  local function walk(list)
+    for _, sym in ipairs(list or {}) do
+      if CLASS_KINDS[sym.kind] and sym.range then classes[#classes + 1] = sym.range end
+      walk(sym.children)
+    end
+  end
+  walk(symbols)
+  local function depth(p)
+    local n = 0
+    for _, range in ipairs(classes) do
+      if within(range, p) then n = n + 1 end
+    end
+    return n
+  end
+
+  local mains = {}
+  for _, lens in ipairs(lenses or {}) do
+    local cmd = lens.command
+    local args = cmd and cmd.command == 'intellij.jvm.runMain' and type(cmd.arguments) == 'table' and cmd.arguments[1]
+    if type(args) == 'table' and type(args.mainClass) == 'string' and lens.range then
+      mains[#mains + 1] = { args = args, at = lens.range.start, depth = depth(lens.range.start) }
+    end
+  end
+  if #mains == 0 then return nil end
+
+  -- The classes around the cursor, innermost first: nested ranges, so the deeper starts later.
+  local around = vim.tbl_filter(function(range) return within(range, pos) end, classes)
+  table.sort(around, function(a, b) return depth(a.start) > depth(b.start) end)
+  for _, range in ipairs(around) do
+    local best
+    for _, m in ipairs(mains) do
+      if within(range, m.at) and (not best or m.depth < best.depth) then best = m end
+    end
+    if best then return best.args end
+  end
+  for _, m in ipairs(mains) do
+    if m.depth == 0 then return m.args end
+  end
+  return nil
+end
+
+--- The innermost class enclosing the cursor, fully qualified for Java. What `<leader>rr` runs when
+--- no Run lens fits the cursor: a class with no `main`, or a server that sent no lenses.
+---
+--- `documentSymbol`'s class nodes carry no package, so for Java a `package` declaration read from
+--- the buffer is prepended by hand. Left unqualified, `mainClass` still reaches the launched command
+--- line, and the failure moves from "wrong class" to a JVM `Could not find or load main class` once
+--- the process is already up.
 --- @param bufnr integer
 --- @param classes table[] documentSymbol results already filtered to kind == Class
 --- @param row integer 0-based cursor line
@@ -329,35 +398,51 @@ local function flatten_classes(symbols)
   return out
 end
 
---- Runs (or debugs) the main class enclosing the cursor.
+--- Runs (or debugs) the `main` at the cursor: that of the innermost class around it that has one,
+--- else the file's top-level `main` (Kotlin), else the innermost class around it as it is.
+---
+--- The server's Run lenses say which JVM class launches each `main` (see `_main_at`); they are
+--- asked for here rather than read from the ones Neovim shows, which a user can turn off and which
+--- lag behind an edit.
 --- @param no_debug boolean|nil defaults to true, i.e. run rather than debug
 function M.run_at_cursor(no_debug)
+  no_debug = no_debug == nil or no_debug
   local bufnr = vim.api.nvim_get_current_buf()
   local c = vim.lsp.get_clients({ bufnr = bufnr, name = require('intellij-lsp.client').NAME })[1]
   if not c then
     vim.notify('IntelliJ LSP: no server attached to this buffer.', vim.log.levels.ERROR)
     return
   end
+  local uri = vim.uri_from_bufnr(bufnr)
+  -- Without nvim-dap the server sends no Run lenses, so say what is missing before looking for one.
+  if not M._launch_client(uri, { client = c }) then return end
+  -- In the client's position encoding, as the server's ranges are: UTF-16 units by default, not the
+  -- byte column the window's cursor has. Text such as "ä" before the cursor would move it otherwise.
+  local pos = vim.lsp.util.make_position_params(0, c.offset_encoding).position
+  local params = { textDocument = vim.lsp.util.make_text_document_params(bufnr) }
 
-  c:request(
-    'textDocument/documentSymbol',
-    { textDocument = vim.lsp.util.make_text_document_params(bufnr) },
-    function(err, symbols)
-      if err or not symbols then
-        vim.notify('IntelliJ LSP: could not resolve a class at the cursor.', vim.log.levels.ERROR)
-        return
-      end
-
-      local row = vim.api.nvim_win_get_cursor(0)[1] - 1
-      local class = M._enclosing_class(bufnr, flatten_classes(symbols), row)
-      if not class then
-        vim.notify('IntelliJ LSP: no class encloses the cursor.', vim.log.levels.ERROR)
-        return
-      end
-
-      launch(class, vim.uri_from_bufnr(bufnr), no_debug == nil or no_debug, { client = c })
+  c:request('textDocument/documentSymbol', params, function(err, symbols)
+    if err or not symbols then
+      vim.notify('IntelliJ LSP: could not resolve a class at the cursor.', vim.log.levels.ERROR)
+      return
     end
-  )
+
+    local function run_class()
+      local class = M._enclosing_class(bufnr, flatten_classes(symbols), pos.line)
+      if not class then
+        vim.notify('IntelliJ LSP: no class or main function encloses the cursor.', vim.log.levels.ERROR)
+        return
+      end
+      launch(class, uri, no_debug, { client = c })
+    end
+
+    if not c:supports_method('textDocument/codeLens') then return run_class() end
+    c:request('textDocument/codeLens', params, function(lens_err, lenses)
+      local main = not lens_err and M._main_at(symbols, lenses, pos)
+      if not main then return run_class() end
+      launch(main.mainClass, uri, no_debug, { client = c, tool = main.tool })
+    end, bufnr)
+  end, bufnr)
 end
 
 --- Stops the running launch, its build included: the build runs inside the launch on the server,
@@ -380,7 +465,7 @@ function M.setup()
   output.keymap('<C-c>', M.stop, 'IntelliJ: stop the build or the running program')
 
   vim.api.nvim_create_user_command('IntellijLspRun', function() M.run_at_cursor(true) end, {
-    desc = 'IntelliJ: run the main class at the cursor',
+    desc = 'IntelliJ: run the main at the cursor',
   })
   vim.api.nvim_create_user_command('IntellijLspRunStop', M.stop, {
     desc = 'IntelliJ: stop the build or the running program',

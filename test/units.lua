@@ -5783,6 +5783,197 @@ end)()
 end)()
 
 -- ---------------------------------------------------------------------------
+-- <leader>rr runs the main at the cursor, a Kotlin top-level one too (NVIMLSP-29)
+-- ---------------------------------------------------------------------------
+-- Symbols and lenses in the shapes 271.2085.0 sends for these files. A Kotlin class node holds its
+-- short name, and a top-level `main` has no class node: only its Run lens names the class that
+-- launches it.
+;(function()
+  local listeners = {}
+  for _, phase in ipairs({ 'before', 'after' }) do
+    listeners[phase] = setmetatable({}, { __index = function(t, k) t[k] = {}; return t[k] end })
+  end
+  listeners.on_session = {}
+  local runs = {}
+  package.loaded['dap'] = { listeners = listeners, adapters = {}, run = function(config) runs[#runs + 1] = config end,
+    session = function() return nil end }
+  local saved_run = package.loaded['intellij-lsp.run']
+  package.loaded['intellij-lsp.run'] = nil
+  local run_mod = require('intellij-lsp.run')
+
+  local function span(from, to) return { start = { line = from, character = 0 }, ['end'] = { line = to, character = 1 } } end
+  local function sym(name, kind, from, to, children)
+    return { name = name, kind = kind, range = span(from, to), selectionRange = span(from, from), children = children }
+  end
+  local function main_lenses(line, col, main_class)
+    local out = {}
+    for _, no_debug in ipairs({ true, false }) do
+      out[#out + 1] = { range = rng(line, col, col + 4), command = { title = no_debug and 'Run' or 'Debug',
+        command = 'intellij.jvm.runMain',
+        arguments = { { mainClass = main_class, uri = 'file:///x.kt', noDebug = no_debug, tool = 'maven' } } } }
+    end
+    return out
+  end
+  local function at(line, character) return { line = line, character = character } end
+  local function main_of(symbols, lenses, pos)
+    local args = run_mod._main_at(symbols, lenses, pos)
+    return args and args.mainClass
+  end
+
+  -- package com.example / fun main() { ... } / fun helper(): Int = 1
+  local MAIN_SYMS = { sym('main', 12, 2, 4), sym('helper', 12, 6, 6) }
+  local MAIN_LENSES = main_lenses(2, 4, 'com.example.MainKt')
+  check('rr: in a Kotlin top-level main, its file class', main_of(MAIN_SYMS, MAIN_LENSES, at(3, 8)) == 'com.example.MainKt')
+  check('rr: on the declaration of a top-level main', main_of(MAIN_SYMS, MAIN_LENSES, at(2, 4)) == 'com.example.MainKt')
+  check('rr: in another top-level function, the file\'s main', main_of(MAIN_SYMS, MAIN_LENSES, at(6, 4)) == 'com.example.MainKt')
+  check('rr: the lens\'s tool comes along', (run_mod._main_at(MAIN_SYMS, MAIN_LENSES, at(3, 8)) or {}).tool == 'maven')
+
+  -- class Box { fun twice() } / fun main(): the class has no main, the file has.
+  local MIXED_SYMS = { sym('Box', 5, 2, 4, { sym('twice', 6, 3, 3) }), sym('main', 12, 6, 8) }
+  local MIXED_LENSES = main_lenses(6, 4, 'com.example.MixedKt')
+  check('rr: a top-level main next to a class', main_of(MIXED_SYMS, MIXED_LENSES, at(7, 8)) == 'com.example.MixedKt')
+  check('rr: in a class with no main, the file\'s main', main_of(MIXED_SYMS, MIXED_LENSES, at(3, 8)) == 'com.example.MixedKt')
+
+  -- object App { @JvmStatic fun main(args) }
+  local APP_SYMS = { sym('App', 19, 2, 7, { sym('main', 6, 3, 6) }) }
+  local APP_LENSES = main_lenses(4, 8, 'com.example.App')
+  check('rr: a main in an object', main_of(APP_SYMS, APP_LENSES, at(5, 8)) == 'com.example.App')
+  check('rr: outside the object, no top-level main to run', main_of(APP_SYMS, APP_LENSES, at(0, 0)) == nil)
+
+  -- class Comp { fun other(); companion object { @JvmStatic fun main(args) } }: launched as Comp.
+  local COMP_SYMS = { sym('Comp', 5, 2, 10, { sym('other', 6, 3, 3), sym('Companion', 19, 4, 9, { sym('main', 6, 5, 8) }) }) }
+  local COMP_LENSES = main_lenses(6, 12, 'com.example.Comp')
+  check('rr: a companion\'s main runs its class', main_of(COMP_SYMS, COMP_LENSES, at(7, 12)) == 'com.example.Comp')
+  check('rr: elsewhere in that class, the same', main_of(COMP_SYMS, COMP_LENSES, at(3, 8)) == 'com.example.Comp')
+
+  -- Two mains in one file: the innermost class around the cursor that has one.
+  local NEST_SYMS = { sym('main', 12, 0, 2), sym('Outer', 5, 4, 20, { sym('main', 6, 5, 7), sym('Inner', 5, 10, 15,
+    { sym('main', 6, 11, 13) }), sym('Plain', 5, 16, 18) }) }
+  local NEST_LENSES = vim.list_extend(vim.list_extend(main_lenses(0, 4, 'p.NestKt'), main_lenses(5, 8, 'p.Outer')),
+    main_lenses(11, 8, 'p.Outer.Inner'))
+  check('rr: nested, the inner class\'s main', main_of(NEST_SYMS, NEST_LENSES, at(12, 8)) == 'p.Outer.Inner')
+  check('rr: nested, the outer one\'s own main over its nested class\'s', main_of(NEST_SYMS, NEST_LENSES, at(19, 0)) == 'p.Outer')
+  check('rr: nested, a class without one takes its outer class\'s', main_of(NEST_SYMS, NEST_LENSES, at(17, 0)) == 'p.Outer')
+  check('rr: nested, at top level the file\'s', main_of(NEST_SYMS, NEST_LENSES, at(1, 0)) == 'p.NestKt')
+
+  check('rr: no lenses, no main', main_of(MAIN_SYMS, nil, at(3, 8)) == nil and main_of(MAIN_SYMS, {}, at(3, 8)) == nil)
+  check('rr: a test lens is no main', main_of(MAIN_SYMS, { { range = rng(2, 4, 8), command = { command = 'intellij.jvm.runTest',
+    arguments = { { testId = 'p.T' } } } } }, at(3, 8)) == nil)
+
+  -- Through the keymap's function, on a faux server that answers with those payloads.
+  local root = vim.fs.normalize(vim.fn.tempname() .. '-rr')
+  vim.fn.mkdir(root, 'p')
+  vim.fn.writefile({ '<project/>' }, root .. '/pom.xml')
+  local ANSWERS = {
+    ['Main.kt'] = { MAIN_SYMS, MAIN_LENSES },
+    ['Plain.kt'] = { { sym('Plain', 5, 2, 4, { sym('x', 6, 3, 3) }) }, {} },
+    ['Util.kt'] = { { sym('helper', 12, 2, 2) }, {} },
+  }
+  for name in pairs(ANSWERS) do vim.fn.writefile({ 'package com.example', '', 'x', 'x', 'x' }, root .. '/' .. name) end
+
+  -- Two classes on one line behind ten "ä": two bytes each in the buffer, one UTF-16 unit each in
+  -- the server's ranges. The cursor on A's `main` is at byte 36 but character 26, and character 36
+  -- is inside B.
+  local TWO = '/*' .. ('ä'):rep(10) .. '*/ class A { main } class B { main }'
+  local function u16(byte) return byte - 10 end -- every byte after the comment
+  local a_s, b_s = TWO:find('class A', 1, true) - 1, TWO:find('class B', 1, true) - 1
+  local a_main, b_main = TWO:find('main', a_s, true) - 1, TWO:find('main', b_s, true) - 1
+  local a_e = TWO:find('}', a_s, true)
+  local function two_class(name, s, e, m)
+    return { name = name, kind = 5, range = rng(2, u16(s), u16(e)), selectionRange = rng(2, u16(s) + 6, u16(s) + 7),
+      children = { { name = 'main', kind = 6, range = rng(2, u16(m), u16(m) + 4), selectionRange = rng(2, u16(m), u16(m) + 4) } } }
+  end
+  local function two_lenses(m, class)
+    local out = main_lenses(2, u16(m), class)
+    out[#out + 1] = { range = rng(2, u16(m), u16(m) + 4), command = { command = 'intellij.jvm.runTest',
+      arguments = { { testId = class, noDebug = true } } } }
+    return out
+  end
+  ANSWERS['Two.kt'] = { { two_class('A', a_s, a_e, a_main), two_class('B', b_s, #TWO, b_main) },
+    vim.list_extend(two_lenses(a_main, 'p.A'), two_lenses(b_main, 'p.B')) }
+  vim.fn.writefile({ 'package p', '', TWO }, root .. '/Two.kt')
+  local asked = {}
+  local cmd = function(dispatch)
+    return {
+      request = function(method, params, callback)
+        local result
+        local name = params and params.textDocument and vim.fs.basename(vim.uri_to_fname(params.textDocument.uri))
+        if method == 'initialize' then
+          result = { capabilities = { documentSymbolProvider = true, codeLensProvider = {} } }
+        elseif method == 'textDocument/documentSymbol' then
+          result = ANSWERS[name][1]
+        elseif method == 'textDocument/codeLens' then
+          asked[#asked + 1] = name
+          result = ANSWERS[name][2]
+        end
+        vim.schedule(function() callback(nil, result) end)
+        return true, 1
+      end,
+      notify = function(method)
+        if method == 'exit' then dispatch.on_exit(0, 0) end
+        return true
+      end,
+      is_closing = function() return false end,
+      terminate = function() dispatch.on_exit(0, 15) end,
+    }
+  end
+  local cfg = { name = client.NAME, cmd = cmd, root_dir = root, workspace_folders = { { uri = vim.uri_from_fname(root), name = 'rr' } } }
+  local bufs = {}
+  local id
+  for _, name in ipairs({ 'Main.kt', 'Plain.kt', 'Util.kt', 'Two.kt' }) do
+    bufs[name] = vim.fn.bufadd(root .. '/' .. name)
+    vim.fn.bufload(bufs[name])
+    id = vim.lsp.start(cfg, { bufnr = bufs[name] })
+  end
+  vim.wait(2000, function() local c = vim.lsp.get_client_by_id(id); return c and c.initialized end, 20)
+
+  local real_notify = vim.notify
+  local notes = {}
+  vim.notify = function(msg) notes[#notes + 1] = msg end
+  local function rr(name, row, col, no_debug)
+    vim.api.nvim_set_current_buf(bufs[name])
+    vim.api.nvim_win_set_cursor(0, { row, col })
+    runs, notes = {}, {}
+    run_mod.run_at_cursor(no_debug)
+    vim.wait(2000, function() return #runs > 0 or #notes > 0 end, 20)
+    return runs[1]
+  end
+
+  local r = rr('Main.kt', 4, 8)
+  check('rr: runs a Kotlin top-level main as its file class, with the lens\'s tool', r and r.mainClass == 'com.example.MainKt'
+    and r.tool == 'maven' and r.noDebug == true and vim.endswith(r.file or '', '-rr/Main.kt') and #notes == 0,
+    vim.inspect({ r, notes }))
+  r = rr('Main.kt', 4, 8, false)
+  check('rr: debugs it the same way, on the plain JVM', r and r.mainClass == 'com.example.MainKt' and r.tool == 'java'
+    and r.noDebug == false, vim.inspect(r))
+  r = rr('Plain.kt', 4, 4)
+  check('rr: no main lens fits, the class around the cursor as before', r and r.mainClass == 'Plain'
+    and vim.deep_equal(asked, { 'Main.kt', 'Main.kt', 'Plain.kt' }), vim.inspect({ r, asked }))
+  r = rr('Util.kt', 3, 0)
+  check('rr: neither a main nor a class, says so and runs nothing', r == nil
+    and (notes[1] or ''):find('no class or main function encloses the cursor', 1, true), vim.inspect({ r, notes }))
+
+  r = rr('Two.kt', 3, a_main)
+  check('rr: the cursor counts in UTF-16 units, as the server\'s ranges do', r and r.mainClass == 'p.A', vim.inspect(r))
+  -- <leader>rt picks its lens by the same column.
+  local test_mod = require('intellij-lsp.test')
+  local real_test_run, picked = test_mod.run, nil
+  test_mod.run = function(args) picked = args end
+  vim.api.nvim_win_set_cursor(0, { 3, a_main })
+  test_mod.run_at_cursor(true)
+  vim.wait(2000, function() return picked ~= nil end, 20)
+  test_mod.run = real_test_run
+  check('rt: the cursor counts in UTF-16 units, as the server\'s ranges do', picked and picked.testId == 'p.A',
+    vim.inspect(picked))
+  vim.notify = real_notify
+
+  vim.lsp.stop_client(id, true)
+  for _, b in pairs(bufs) do vim.api.nvim_buf_delete(b, { force = true }) end
+  package.loaded['dap'] = nil
+  package.loaded['intellij-lsp.run'] = saved_run
+end)()
+
+-- ---------------------------------------------------------------------------
 -- Diagnostics from one source (NVIMLSP-11)
 -- ---------------------------------------------------------------------------
 -- The server pushes to a client without `workspace/diagnostic/refresh` (Neovim 0.11) yet advertises

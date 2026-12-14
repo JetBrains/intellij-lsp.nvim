@@ -475,7 +475,8 @@ end
 local SYMBOL_CLASS, SYMBOL_METHOD, SYMBOL_CONSTRUCTOR, SYMBOL_FUNCTION = 5, 6, 9, 12
 local ENCLOSING = { [SYMBOL_CLASS] = true, [SYMBOL_METHOD] = true, [SYMBOL_CONSTRUCTOR] = true, [SYMBOL_FUNCTION] = true }
 
---- Whether a range holds the position (0-based row, 0-based byte column; nil column: any).
+--- Whether a range holds the position (0-based row, 0-based column in the client's position
+--- encoding; nil column: any).
 local function contains(range, row, col)
   if not range then return false end
   local s, e = range.start, range['end']
@@ -853,8 +854,10 @@ function M.run_at_cursor(no_debug)
     vim.notify('IntelliJ LSP: no server attached to this buffer.', vim.log.levels.ERROR)
     return
   end
-  local cursor = vim.api.nvim_win_get_cursor(0)
-  local row, col = cursor[1] - 1, cursor[2]
+  -- In the client's position encoding, as the server's ranges are: UTF-16 units by default, not the
+  -- byte column the window's cursor has. Text such as "ä" before the cursor would move it otherwise.
+  local pos = vim.lsp.util.make_position_params(0, c.offset_encoding).position
+  local row, col = pos.line, pos.character
   local params = { textDocument = vim.lsp.util.make_text_document_params(bufnr) }
   c:request('textDocument/codeLens', params, function(lens_err, lenses)
     if lens_err then
