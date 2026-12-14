@@ -834,6 +834,43 @@ check('<CR> inserts the completion text', accepted[1] == 'import java.util', vim
 local newline = type_into_buffer('ifoo<CR>bar<Esc>')
 check('<CR> still opens a line with no menu', vim.deep_equal(newline, { 'foo', 'bar' }), vim.inspect(newline))
 
+-- A late completion reply for another buffer, or for a line the cursor has left, leaves the open
+-- menu alone. 0.11 throws such a reply away, so taking the client's items out for it emptied the
+-- menu, and nothing filled it again. Forced on, so 0.12 runs the 0.11 path too.
+do
+  local merges = client._merges_stale_items
+  client._merges_stale_items = true
+  local other = vim.api.nvim_create_buf(false, true)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(buf)
+  local left = {}
+  _G._units_open_menu = function()
+    -- Two items: 'completeopt' has no `menuone` yet here.
+    local mine = { nvim = { lsp = { client_id = 77 } } }
+    vim.fn.complete(vim.fn.col('.'), { { word = 'mine', user_data = mine }, { word = 'mine2', user_data = mine } })
+    return ''
+  end
+  -- The menu opens once the expression that asked for it is done, so the reply comes in the next.
+  local function late_reply(name, bufnr, line)
+    _G['_units_late_' .. name] = function()
+      local open = vim.fn.pumvisible()
+      client.drop_stale_menu_items({ items = { { label = 'late' } } }, 77,
+        { bufnr = bufnr, params = { position = { line = line, character = 0 } } })
+      left[name] = open == 1 and #vim.fn.complete_info({ 'items' }).items or 'no menu'
+      return ''
+    end
+    return '<C-r>=v:lua._units_open_menu()<CR><C-r>=v:lua._units_late_' .. name .. '()<CR>'
+  end
+  vim.api.nvim_feedkeys(vim.keycode('i' .. late_reply('other', other, 0) .. late_reply('row', buf, 4)
+    .. late_reply('here', buf, 0) .. '<Esc>'), 'tx', false)
+  check("a late reply for another buffer leaves this one's menu", left.other == 2, vim.inspect(left))
+  check('a late reply for another line leaves the menu', left.row == 2, vim.inspect(left))
+  check('a reply for the cursor still replaces the menu', left.here == 0, vim.inspect(left))
+  vim.api.nvim_buf_delete(buf, { force = true })
+  vim.api.nvim_buf_delete(other, { force = true })
+  client._merges_stale_items = merges
+end
+
 -- ---------------------------------------------------------------------------
 -- Completion keeps up while a word is typed
 -- ---------------------------------------------------------------------------

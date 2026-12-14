@@ -550,13 +550,21 @@ M._merges_stale_items = vim.fn.has('nvim-0.12') == 0
 ---
 --- Only for a reply with items. A cancelled request is answered too, and Neovim adds nothing for
 --- it, so dropping the items then would close the menu until the next reply.
+---
+--- And only for a reply asked for from the current buffer, on the cursor's line. 0.11 throws away a
+--- reply whose line the cursor has left, and dropping the items for one emptied a menu that nothing
+--- then filled: a late reply for one buffer cleared the menu open in another served by the same
+--- client.
 --- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
 --- @param client_id integer
-function M.drop_stale_menu_items(result, client_id)
+--- @param ctx lsp.HandlerContext|nil
+function M.drop_stale_menu_items(result, client_id, ctx)
   if not M._merges_stale_items or type(result) ~= 'table' then return end
   local items = result.items or result
   if type(items) ~= 'table' or #items == 0 then return end
   if vim.fn.pumvisible() == 0 or vim.api.nvim_get_mode().mode:sub(1, 1) ~= 'i' then return end
+  if not ctx or ctx.bufnr ~= vim.api.nvim_get_current_buf() then return end
+  if vim.tbl_get(ctx, 'params', 'position', 'line') ~= vim.api.nvim_win_get_cursor(0)[1] - 1 then return end
   local menu = vim.fn.complete_info({ 'items' }).items or {}
   local keep = vim.tbl_filter(function(item)
     return vim.tbl_get(item, 'user_data', 'nvim', 'lsp', 'client_id') ~= client_id
@@ -618,11 +626,12 @@ end
 --- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
 --- @param bufnr integer
 --- @param client_id integer
-function M.fix_completion(result, bufnr, client_id)
+--- @param ctx lsp.HandlerContext|nil
+function M.fix_completion(result, bufnr, client_id, ctx)
   M.use_insert_ranges(result)
   M.rebase_as_is_indent(result, bufnr)
   M.ask_again_while_typing(result)
-  if client_id then M.drop_stale_menu_items(result, client_id) end
+  if client_id then M.drop_stale_menu_items(result, client_id, ctx) end
 end
 
 --- Strips VS Code's codicon markup (`$(play) Run`) from every lens title in a codeLens result.
@@ -709,7 +718,7 @@ function M.install_response_fixes(client)
       return orig_request(self, method, params, handler, bufnr, ...)
     end
     return orig_request(self, method, params, function(err, result, ctx, ...)
-      fix(result, ctx and ctx.bufnr or bufnr or 0, self.id)
+      fix(result, ctx and ctx.bufnr or bufnr or 0, self.id, ctx)
       return h(err, result, ctx, ...)
     end, bufnr, ...)
   end
