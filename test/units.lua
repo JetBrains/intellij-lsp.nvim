@@ -3164,10 +3164,15 @@ vim.api.nvim_set_current_buf(ed_buf)
 vim.bo[ed_buf].filetype = 'java'
 vim.bo[ed_buf].buftype = ''
 
+-- Signature help replies the test sends itself, oldest first.
+local held_signatures = {}
 local function editor_server(dispatch)
   return {
     request = function(method, _, callback)
-      if method == 'initialize' then
+      if method == 'textDocument/signatureHelp' then
+        held_signatures[#held_signatures + 1] = callback
+        return true, 1000 + #held_signatures
+      elseif method == 'initialize' then
         callback(nil, { capabilities = {
           documentHighlightProvider = true,
           signatureHelpProvider = { triggerCharacters = { '(', ',' }, retriggerCharacters = { ',' } },
@@ -3250,6 +3255,54 @@ else
   type_char(',')
   check('`,` retriggers', sig_calls == 2, tostring(sig_calls))
   vim.lsp.buf.signature_help = real_sh
+
+  -- NVIMLSP-28: the reply to `(` lands after `,` has asked again, as Kotlin's do at typing speed,
+  -- and the reply to `,` lands while the first popup is open. Neovim took that one for a second
+  -- <C-S>, moved into the popup and left Insert mode. Neovim's own signature help, not a stub.
+  local function sig_reply(label, active)
+    return { signatures = { { label = label, parameters = { { label = 'a: Int' }, { label = 'b: Int' } } } },
+      activeSignature = 0, activeParameter = active }
+  end
+  local function popups()
+    local found = {}
+    for _, w in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(w).relative ~= '' then
+        found[#found + 1] = { win = w,
+          text = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(w), 0, -1, false), '\n') }
+      end
+    end
+    return found
+  end
+  local function answer(i, reply)
+    held_signatures[i](nil, reply)
+    vim.wait(200, function() return false end)
+  end
+  local src_win = vim.api.nvim_get_current_win()
+  held_signatures = {}
+  type_char('(')
+  type_char(',')
+  check('`(` and `,` each ask the server', #held_signatures == 2, tostring(#held_signatures))
+  if #held_signatures == 2 then
+    answer(1, sig_reply('first(a: Int, b: Int): Int', 0))
+    check('the first reply opens the popup', #popups() == 1 and popups()[1].text:find('first(', 1, true) ~= nil,
+      vim.inspect(popups()))
+    answer(2, sig_reply('second(a: Int, b: Int): Int', 1))
+    check('a reply landing on an open popup leaves the cursor in the source',
+      vim.api.nvim_get_current_win() == src_win, vim.api.nvim_get_current_win() .. ' ~= ' .. src_win)
+    check('and shows itself in place of the first', #popups() == 1 and popups()[1].text:find('second(', 1, true) ~= nil,
+      vim.inspect(popups()))
+    -- <C-S> with the popup open still moves into it, the way Neovim's own mapping does.
+    vim.lsp.buf.signature_help()
+    vim.wait(200, function() return #held_signatures == 3 end)
+    if held_signatures[3] then answer(3, sig_reply('second(a: Int, b: Int): Int', 1)) end
+    local open = popups()[1]
+    check('an explicit <C-S> still enters an open popup',
+      held_signatures[3] and open and vim.api.nvim_get_current_win() == open.win,
+      vim.api.nvim_get_current_win() .. ' / ' .. vim.inspect(open))
+  end
+  vim.api.nvim_set_current_win(src_win)
+  for _, p in ipairs(popups()) do pcall(vim.api.nvim_win_close, p.win, true) end
+  held_signatures = {}
 
   -- `keymaps = false` keeps the <leader> namespace untouched but leaves the features reachable.
   local plain = vim.api.nvim_create_buf(false, true)

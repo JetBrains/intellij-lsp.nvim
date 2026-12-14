@@ -70,6 +70,14 @@ local SIGNATURE_TRIGGERS = { '(', ',' }
 ---
 --- Skipped while the completion menu is up: the two floats fight over the same screen space and
 --- the menu is the one the user is looking at.
+---
+--- The popup never takes the cursor (NVIMLSP-28). Neovim treats a signature reply that arrives
+--- while its popup is open as a second <C-S>: it moves into the popup and leaves Insert mode, so
+--- the next keys go to the popup and a letter fails with E21. That happens once `,` asks before
+--- the reply to `(` is in: the two replies can then land with no keystroke between them to close
+--- the first popup. Kotlin's replies are slow enough for that at typing speed, and Java's are not.
+--- With `focus = false` the later reply replaces the popup instead.
+--- An explicit <C-S> still moves into an open popup, including one that opened here.
 --- @param client vim.lsp.Client
 --- @param bufnr integer
 --- @param cfg table
@@ -95,7 +103,7 @@ function M.setup_signature_help(client, bufnr, cfg)
         -- No insert-mode check: the schedule runs in the same tick as the insertion, and a popup in
         -- normal mode after an unlucky <Esc> is harmless, while a check here would be untestable.
         if vim.api.nvim_get_current_buf() ~= bufnr then return end
-        pcall(vim.lsp.buf.signature_help)
+        pcall(vim.lsp.buf.signature_help, { focus = false })
       end)
     end,
   })
