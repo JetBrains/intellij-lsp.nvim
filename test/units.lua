@@ -3542,6 +3542,9 @@ local fenced = 'p &ndash;\n```java\nx &ndash; y\n``\n```\nq &ndash;\n~~~~\nz &nd
 check('fenced blocks stay, and close only on a long enough run of their own character',
   decode(fenced) == 'p \u{2013}\n```java\nx &ndash; y\n``\n```\nq \u{2013}\n~~~~\nz &ndash;\n~~~\n~~~~\nr \u{2013}', decode(fenced))
 check('an indented ``` is not a fence', decode('    ```\na &ndash;') == '    ```\na \u{2013}', decode('    ```\na &ndash;'))
+local indented = 'Example:\n\n    String literal = "&copy;";\n\n\tx = "&copy;";\na &ndash;\n    b &ndash;'
+check('indented code blocks stay, and an indented line that continues a paragraph is decoded',
+  decode(indented) == 'Example:\n\n    String literal = "&copy;";\n\n\tx = "&copy;";\na \u{2013}\n    b \u{2013}', decode(indented))
 
 -- Through the response fix, on a caller's own callback as `vim.lsp.buf.hover` passes.
 local replies = {

@@ -113,8 +113,11 @@ end
 
 --- Decodes the HTML entities in a markdown string's prose, as a CommonMark renderer would.
 ---
---- Fenced code blocks and code spans are code, where an entity is literal text, so they are kept as
---- they are. So are references this cannot name and ones for ASCII characters (see `decode_ref`).
+--- Fenced code blocks, indented code blocks and code spans are code, where an entity is literal
+--- text, so they are kept as they are: `String literal = "&copy;";` in an indented KDoc example
+--- stays as written. So are references this cannot name and ones for ASCII characters (see
+--- `decode_ref`). A line indented 4 columns is code only where it continues no paragraph, as
+--- `markdown.reflow` reads it.
 --- @param markdown string
 --- @return string
 function M.decode_markdown(markdown)
@@ -139,6 +142,8 @@ function M.decode_markdown(markdown)
       if fence or line:match('^%s*$') then
         flush()
         out[#out + 1] = line
+      elseif #para == 0 and #(line:match('^[ \t]*'):gsub('\t', '    ')) >= 4 then
+        out[#out + 1] = line -- an indented code block
       else
         para[#para + 1] = line
       end
