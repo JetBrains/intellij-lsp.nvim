@@ -647,6 +647,22 @@ function M.decode_hover_entities(result)
   end
 end
 
+--- Lays a hover's markdown out for Neovim's float: entities decoded, links Neovim cannot open shown
+--- as their text, and paragraphs joined and wrapped at word boundaries, which kept Javadoc sentences
+--- from breaking at every link (NVIMLSP-27).
+---
+--- The float is sized from the window it opens over, at most that window's width. Two columns are
+--- left for a border, which may come from the hover's own options, where this cannot see it.
+--- @param result lsp.Hover|nil
+function M.fix_hover(result)
+  M.decode_hover_entities(result)
+  local contents = type(result) == 'table' and result.contents
+  if type(contents) == 'table' and contents.kind == 'markdown' and type(contents.value) == 'string' then
+    local width = math.max(20, vim.api.nvim_win_get_width(0) - 2)
+    contents.value = require('intellij-lsp.markdown').reflow(contents.value, width)
+  end
+end
+
 --- Drops repeated `fromRanges` from a call hierarchy result.
 ---
 --- For a method that overrides a chain of library methods (`OwnerRepository.findById` over Spring
@@ -673,7 +689,7 @@ local RESPONSE_FIXES = {
   ['textDocument/completion'] = M.fix_completion,
   ['textDocument/codeLens'] = M.strip_lens_codicons,
   ['codeLens/resolve'] = M.strip_lens_codicons,
-  ['textDocument/hover'] = M.decode_hover_entities,
+  ['textDocument/hover'] = M.fix_hover,
   ['callHierarchy/incomingCalls'] = M.dedupe_call_ranges,
   ['callHierarchy/outgoingCalls'] = M.dedupe_call_ranges,
 }

@@ -155,6 +155,11 @@ local hov_doc = client:request_sync('textDocument/hover', {
 }, 30000, bufnr)
 local hov_md = vim.tbl_get(hov_doc or {}, 'result', 'contents', 'value') or ''
 check('hover decodes the Javadoc &ndash;', hov_md:find('\u{2013}', 1, true) ~= nil and not hov_md:find('&ndash;', 1, true), hov_md)
+-- NVIMLSP-27: its `{@link}`s are `command:` links Neovim cannot follow, and the sentence was split
+-- at them. Where the rows wrap depends on the window, so spaces and line breaks count as one.
+check('hover keeps the Javadoc sentence whole, links as their text',
+  hov_md:gsub('%s+', ' '):find('behaves as though it invokes `print(String)` and then `println()`.', 1, true) ~= nil
+    and not hov_md:find('command:', 1, true), hov_md)
 
 -- document symbols
 local ds = client:request_sync('textDocument/documentSymbol', {

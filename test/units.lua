@@ -3512,6 +3512,132 @@ client.decode_hover_entities({ contents = vim.NIL })
 check('nil, vim.NIL and contents = vim.NIL pass through', true)
 end)()
 
+-- NVIMLSP-27: the hover float broke Javadoc sentences at every link. Neovim conceals a link's
+-- destination but, with 'wrap' on, still gives it its width on screen, and the Java provider's are
+-- 200-character `command:` URIs. The Javadoc's own line breaks came through as well.
+;(function()
+local PRINTLN = table.concat({
+  "From class: [`java.io.PrintStream`](command:jetbrains.navigateToLocation?%5B%22jar%3A%2F%2F%2Fopt%2Fhomebrew%2Fopt%2Fjava%2Flibexec%2Fopenjdk.jdk%2FContents%2FHome%2Flib%2Fsrc.zip%21%2Fjava.base%2Fjava%2Fio%2FPrintStream.java%22%2C63%2C13%5D)",
+  "```java",
+  "@Contract(mutates = \"this,io\") ",
+  "public void println(",
+  "    @Nullable String x",
+  ")",
+  "```",
+  "",
+  "---",
+  "",
+  " Prints a String and then terminates the line.  This method behaves as",
+  " though it invokes [`print(String)`](command:jetbrains.navigateToLocation?%5B%22jar%3A%2F%2F%2Fopt%2Fhomebrew%2Fopt%2Fjava%2Flibexec%2Fopenjdk.jdk%2FContents%2FHome%2Flib%2Fsrc.zip%21%2Fjava.base%2Fjava%2Fio%2FPrintStream.java%22%2C816%2C16%5D) and then",
+  " [`println()`](command:jetbrains.navigateToLocation?%5B%22jar%3A%2F%2F%2Fopt%2Fhomebrew%2Fopt%2Fjava%2Flibexec%2Fopenjdk.jdk%2FContents%2FHome%2Flib%2Fsrc.zip%21%2Fjava.base%2Fjava%2Fio%2FPrintStream.java%22%2C844%2C16%5D).",
+  "",
+  " ",
+  "",
+  "**Params:**",
+  "`x` &ndash; The `String` to be printed.",
+  "",
+}, '\n')
+local SENTENCE = ' Prints a String and then terminates the line. This method behaves as though\n'
+  .. ' it invokes `print(String)` and then `println()`.'
+-- An 80-column window of its own (the screen is wider by now), so rows wrap at 78.
+vim.cmd('tabnew')
+vim.cmd('vsplit')
+vim.api.nvim_win_set_width(0, 80)
+
+-- The real reply from 271.2085.0, through the response fix, as `vim.lsp.buf.hover` gets it.
+local fake = { handlers = {}, request = function(_, _, params, h)
+  h(nil, { contents = { kind = params.kind, value = PRINTLN } }, {})
+  return true, 1
+end }
+client.install_response_fixes(fake)
+local got
+fake:request('textDocument/hover', { kind = 'markdown' }, function(_, r) got = r end, 0)
+local value = vim.tbl_get(got or {}, 'contents', 'value') or ''
+check('the println sentence is one paragraph, wrapped at a word', value:find(SENTENCE, 1, true) ~= nil, value)
+check('no link destination is left in the println hover', not value:find('command:', 1, true) and not value:find('](', 1, true), value)
+check('the rest of the println hover is as sent', value == table.concat({
+  'From class: `java.io.PrintStream`',
+  '```java',
+  '@Contract(mutates = "this,io") ',
+  'public void println(',
+  '    @Nullable String x',
+  ')',
+  '```',
+  '',
+  '---',
+  '',
+  SENTENCE,
+  '',
+  ' ',
+  '',
+  '**Params:**',
+  '`x` \u{2013} The `String` to be printed.',
+  '',
+}, '\n'), value)
+fake:request('textDocument/hover', { kind = 'plaintext' }, function(_, r) got = r end, 0)
+check('a plaintext hover is not reflowed', got and got.contents.value == PRINTLN, vim.inspect(got))
+
+-- What the float shows. With syntax on, as in a normal session, it conceals the markdown. Only the
+-- flag it checks is set: `:syntax on` would also switch on filetype detection for the checks below.
+local syntax_was = vim.g.syntax_on
+vim.g.syntax_on = 1
+local fbuf, fwin = vim.lsp.util.open_floating_preview(vim.split(value, '\n'), 'markdown', {})
+local shown = vim.api.nvim_buf_get_lines(fbuf, 0, -1, false)
+local wrapped = {}
+for i = 0, #shown - 1 do
+  if vim.api.nvim_win_text_height(fwin, { start_row = i, end_row = i }).all > 1 then wrapped[#wrapped + 1] = shown[i + 1] end
+end
+check('no line of the println float wraps on screen', #wrapped == 0, vim.inspect(wrapped))
+check('the float shows "it invokes print(String) and then println()." on one row',
+  vim.tbl_contains(shown, ' it invokes `print(String)` and then `println()`.'), vim.inspect(shown))
+-- Before closing: on detach, the highlighter would reload syntax that was never loaded.
+vim.g.syntax_on = syntax_was
+vim.api.nvim_win_close(fwin, true)
+vim.cmd('tabclose')
+
+local md = require('intellij-lsp.markdown')
+check('reflowing twice changes nothing', md.reflow(value, 78) == value, md.reflow(value, 78))
+local fenced = 'a\nb\n```java\nfoo(\n  [x](command:y)\n)\n```\nc\nd'
+check('fenced code stays as sent, the prose around it is joined',
+  md.reflow(fenced, 78) == 'a b\n```java\nfoo(\n  [x](command:y)\n)\n```\nc d', md.reflow(fenced, 78))
+local indented = 'a\n\n    one\n    [x](command:y) two\n\nb'
+check('an indented code block stays as sent', md.reflow(indented, 78) == indented, md.reflow(indented, 78))
+check('paragraph breaks stay, soft breaks join', md.reflow('a\nb\n\nc\nd', 78) == 'a b\n\nc d', md.reflow('a\nb\n\nc\nd', 78))
+check('hard breaks stay', md.reflow('a  \nb\\\nc\nd', 78) == 'a  \nb\\\nc d', md.reflow('a  \nb\\\nc\nd', 78))
+check('list items stay apart, their continuations join',
+  md.reflow('- one\n  more\n- two\n1. three\n   four', 78) == '- one more\n- two\n1. three four',
+  md.reflow('- one\n  more\n- two\n1. three\n   four', 78))
+local blocks = '# H\ntext\n---\n| a | b |\n|---|---|\n**Params:**\n`x` \u{2013} y'
+check('headings, rules, tables and section headers keep their lines', md.reflow(blocks, 78) == blocks, md.reflow(blocks, 78))
+local html = '<table>\n<tr><td>a\nb</td></tr>\n</table>\n\nc\nd'
+check('an HTML block stays as sent', md.reflow(html, 78) == '<table>\n<tr><td>a\nb</td></tr>\n</table>\n\nc d', md.reflow(html, 78))
+check('rows wrap at a word', md.reflow('aaa bbb ccc ddd', 7) == 'aaa bbb\nccc ddd', md.reflow('aaa bbb ccc ddd', 7))
+check('a wrapped row keeps the indent', md.reflow(' one two three', 8) == ' one two\n three', md.reflow(' one two three', 8))
+check('a list item wraps under its text', md.reflow('- one two three', 8) == '- one\n  two\n  three', md.reflow('- one two three', 8))
+check('a code span is never split', md.reflow('x `a b c d` y', 5) == 'x\n`a b c d`\ny', md.reflow('x `a b c d` y', 5))
+check('a row never starts with a list marker', md.reflow('aa bb - cc', 6) == 'aa\nbb -\ncc', md.reflow('aa bb - cc', 6))
+-- Only prose joins: a table without outer pipes, and blocks under a list item, kept their lines.
+local bare_table = 'Values:\n\na | b\n--- | :-:\n1 | 2\n\nc\nd'
+check('a table without outer pipes keeps its rows', md.reflow(bare_table, 78) == 'Values:\n\na | b\n--- | :-:\n1 | 2\n\nc d',
+  md.reflow(bare_table, 78))
+local table_after = 'text\na | b\n--- | ---\n1 | 2'
+check('a table right under a paragraph keeps its rows', md.reflow(table_after, 78) == table_after, md.reflow(table_after, 78))
+check('a pipe in prose is no table', md.reflow('a | b\nc', 78) == 'a | b c', md.reflow('a | b\nc', 78))
+local item_fence = '1.  Item\n    ```java\n    int x = 1;\n\n    int y = 2;\n    ```\n\nc\nd'
+check('a fence under a list item stays a fence', md.reflow(item_fence, 78) == '1.  Item\n    ```java\n    int x = 1;\n\n    int y = 2;\n    ```\n\nc d',
+  md.reflow(item_fence, 78))
+local nested_fence = '- outer\n  - inner\n    ```\n    code()\n    ```'
+check('a fence under a nested list item stays a fence', md.reflow(nested_fence, 78) == nested_fence, md.reflow(nested_fence, 78))
+check('a list three deep keeps its items', md.reflow('- a\n  - b\n    - c\n      d\n- e', 78) == '- a\n  - b\n    - c d\n- e',
+  md.reflow('- a\n  - b\n    - c\n      d\n- e', 78))
+check('an item\'s indented text still joins', md.reflow('- a\n  b\n      c', 78) == '- a b c', md.reflow('- a\n  b\n      c', 78))
+local links = '[a](command:x?%5B1%5D) [`java.lang`](null) [p](jar:///s.jar!/A.kt#773,42)'
+check('links Neovim cannot open become their text', md.unlink(links) == 'a `java.lang` p', md.unlink(links))
+check('link text may hold brackets', md.unlink('[`toArray(T[])`](command:x)') == '`toArray(T[])`', md.unlink('[`toArray(T[])`](command:x)'))
+local keep = '[w](https://example.com/a_(b)) [m](mailto:a@b) ![i](command:x) `[c](command:x)` \\[e](command:x) [t](command:x "t")'
+check('openable links, images, code spans, escapes and titled links stay', md.unlink(keep) == keep, md.unlink(keep))
+end)()
+
 -- Debug panel labels: no doubled `:98` on a frame whose name already carries it, no `:0` on the
 -- hidden-frames placeholder, no leading spaces before the type of a value-less variable.
 local dbg = require('intellij-lsp.debug')
