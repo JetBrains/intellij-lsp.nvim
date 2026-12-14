@@ -5659,6 +5659,16 @@ end)()
   if adapter and adapter.enrich_config then adapter.enrich_config(config, function(c) sent = c end) end
   check('two projects: the client id is not sent to the server', sent and sent.intellijClientId == nil
     and sent.mainClass == 'Main' and config.intellijClientId == id_b, vim.inspect(sent))
+  -- NVIMLSP-25: nvim-dap warns "Debug adapter didn't respond" once its initialize timeout passes with
+  -- no `launch` reply, and the server replies only after the build. Its default of 4 s is shorter
+  -- than many builds, and the warning came as a hit-enter prompt that stopped all DAP traffic until
+  -- Enter. No build should reach the timeout. Its timer holds the session until it fires, even
+  -- after the session ended, so the timeout must not keep every finished session for long either.
+  local timeout = adapter and adapter.options and adapter.options.initialize_timeout_sec
+  check('a build does not outlast nvim-dap\'s initialize timeout', type(timeout) == 'number' and timeout >= 30 * 60,
+    vim.inspect(adapter and adapter.options))
+  check('nvim-dap\'s timer does not keep a finished session for more than an hour',
+    type(timeout) == 'number' and timeout <= 60 * 60, vim.inspect(adapter and adapter.options))
 
   -- The lens command: the client it came from, not the first one.
   seen, runs = {}, {}

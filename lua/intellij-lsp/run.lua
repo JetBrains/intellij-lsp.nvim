@@ -64,6 +64,21 @@ local function launch_failed(config, reason)
   if test then test._launch_failed(config, reason) end
 end
 
+--- How long nvim-dap waits before it warns "Debug adapter didn't respond": an hour, longer than
+--- any build should take.
+---
+--- nvim-dap times that warning from the `initialize` request to the `launch` reply, not the
+--- `initialize` reply, and this server sends the `launch` reply only once the build is done and
+--- the program has started. With nvim-dap's default of 4 s, any build longer than that gave the
+--- warning (NVIMLSP-25). At 209 characters it is wider than most windows, so it comes as a
+--- hit-enter prompt, and Neovim handles no DAP message while that prompt is up. The build, the
+--- launch and the breakpoint stop all waited for Enter. The build's progress is already in the
+--- panel as it streams.
+---
+--- Not longer: nvim-dap's timer holds its session until it fires, even once the launch has replied
+--- and the session has ended, so every run, test and debug session stays in memory this long.
+local DAP_INITIALIZE_TIMEOUT_SEC = 60 * 60
+
 --- @type integer|nil
 local dap_registered_for = nil
 
@@ -115,6 +130,7 @@ local function ensure_dap_adapter()
         host = '127.0.0.1',
         port = port,
         id = ADAPTER_ID,
+        options = { initialize_timeout_sec = DAP_INITIALIZE_TIMEOUT_SEC },
         -- The client id is this plugin's routing, not a launch argument for the server.
         enrich_config = function(launch_config, on_config)
           local sent = vim.deepcopy(launch_config)
