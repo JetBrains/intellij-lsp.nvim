@@ -273,9 +273,16 @@ end
 
 --- Queues `text` for the panel. A trailing newline does not produce an empty line, matching how
 --- program output arrives from DAP in newline-terminated chunks.
+---
+--- Windows line ends count as newlines, and so does a `\r` that ends the text: producers that split
+--- on `\n` themselves pass lines that still carry it. On Windows those include the test runner's
+--- stack traces, whose `\r\n` it escapes as `|r|n` inside one service message, and a failed
+--- import's stack trace. Neovim shows a `\r` as `^M` (NVIMLSP-26). A `\r` inside a line stays, as
+--- before: that is a progress bar redrawing itself, which an append-only panel cannot replay.
 --- @param text string
 --- @param hl string|nil highlight group applied to every line of this chunk
 function M.append(text, hl)
+  text = text:gsub('\r\n', '\n'):gsub('\r$', '')
   local lines = vim.split(text, '\n', { plain = true })
   if #lines > 1 and lines[#lines] == '' then table.remove(lines) end
   if #lines == 0 then return end

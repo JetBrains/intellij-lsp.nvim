@@ -2749,6 +2749,26 @@ il(nil, { type = 1, message = 'boom', tool = 'Maven', failed = true }, {})
 check('import: never keeps the panel closed on failure', not output.is_open())
 output._reset()
 
+-- Windows line ends (NVIMLSP-26). `\r\n` ends a line, and so does a `\r` that ends the text: what a
+-- producer that split on `\n` itself hands over. One inside a line, a progress bar redrawing, stays.
+output.append('one\r\ntwo\r\n')
+output.append('three\r')
+output.append('10%\r50%\rdone\n')
+output._flush()
+olines = vim.api.nvim_buf_get_lines(output.buf(), 0, -1, false)
+check('output: Windows line ends leave no carriage return',
+  vim.deep_equal(olines, { 'one', 'two', 'three', '10%\r50%\rdone' }), vim.inspect(olines))
+-- A failed import's message carries the exception's stackTraceToString(), `\r\n` on Windows.
+output._reset()
+il(nil, { type = 1, tool = 'Maven', failed = true,
+  message = 'Error importing project: java.lang.IllegalStateException: x\r\n\tat a.B.c(B.kt:1)\r\n' }, {})
+output._flush()
+olines = vim.api.nvim_buf_get_lines(output.buf(), 0, 2, false)
+check('import: a Windows stack trace leaves no carriage return',
+  vim.deep_equal(olines, { 'Error importing project: java.lang.IllegalStateException: x', '\tat a.B.c(B.kt:1)' }),
+  vim.inspect(olines))
+output._reset()
+
 
 -- ---------------------------------------------------------------------------
 -- run.lua: a launch's output in the panel. The build runs inside the launch on the server (271), so
@@ -2789,6 +2809,12 @@ check('run output: lines reach the panel in order',
 check('run output: a build error is red', panel_hl_of('[ERROR] /w/A.java:[3,5] boom') == 'DiagnosticError')
 check('run output: the server\'s console lines are dimmed', panel_hl_of('[Run] app') == 'Comment')
 check('run output: program output is plain', panel_hl_of('Hello, world!') == nil)
+output._reset()
+-- Windows line ends in an output event (NVIMLSP-26), split here on `\n`.
+run._append_output({ category = 'stderr', output = 'Exception in thread "main" java.lang.RuntimeException: x\r\n\tat App.main(App.java:3)\r\n' })
+output._flush()
+check('run output: Windows line ends leave no carriage return',
+  panel_text() == 'Exception in thread "main" java.lang.RuntimeException: x\n\tat App.main(App.java:3)', vim.inspect(panel_text()))
 output._reset()
 
 -- ---------------------------------------------------------------------------
@@ -2880,6 +2906,30 @@ check('report: summary', texts[#texts]:match('^%-%-%- Tests: 1 failed, 1 passed,
 local failures = report:failures()
 check('report: the failure carries its location', #failures == 1
   and failures[1].location == 'java:test://com.example.GreeterTest/failsOnPurpose', vim.inspect(failures))
+
+-- On Windows the runner's stack trace has `\r\n` line ends, which it escapes `|r|n` (NVIMLSP-26),
+-- and so does AssertJ's multi-line message. Through the real panel, none of the `\r`s show.
+output._reset()
+report = test_mod._report(output.append)
+report:feed('stdout', tc('testStarted', node('a', { locationHint = 'java:test://com.example.GreeterTest/a' })))
+report:feed('stdout', tc('testFailed', node('a', {
+  message = '|r|nExpecting:|r|n  1|r|nto be:|r|n  2',
+  details = '|r|n\tat com.example.GreeterTest.a(GreeterTest.java:9)|r|n\tat java.base/java.lang.Thread.run(Thread.java:1583)|r|n',
+})))
+report:feed('stdout', tc('testStdOut', node('a', { out = 'printed|r|n' })))
+output._flush()
+local panel = vim.api.nvim_buf_get_lines(output.buf(), 0, -1, false)
+check('report: a Windows stack trace leaves no carriage return in the panel', vim.deep_equal(panel, {
+  '✗ a()', '    Expecting:', '      1', '    to be:', '      2',
+  '    \tat com.example.GreeterTest.a(GreeterTest.java:9)', '    \tat java.base/java.lang.Thread.run(Thread.java:1583)',
+  'printed',
+}), vim.inspect(panel))
+local win_failure = report:failures()[1]
+check('report: a Windows stack trace still gives the failure line',
+  test_mod._failure_line(win_failure.details, 'com.example.GreeterTest') == 9)
+check('report: a Windows message leaves no carriage return in the quickfix text',
+  test_mod._failure_text(win_failure) == 'Expecting:\n  1\nto be:\n  2', vim.inspect(test_mod._failure_text(win_failure)))
+output._reset()
 
 report = test_mod._report(function() end)
 result = report:finish(1)

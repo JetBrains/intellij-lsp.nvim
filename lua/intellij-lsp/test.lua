@@ -418,6 +418,9 @@ end
 --- One line saying why a test failed: the assertion message, and expected/actual when the runner
 --- split them out. AssertJ and JUnit 5 leave a bare `org.opentest4j.AssertionFailedError: ` message
 --- with the values only in `expected` / `actual`.
+---
+--- Line ends come back as `\n`. On Windows a multi-line message (AssertJ's) has `\r\n` ones, and
+--- the quickfix window, which joins lines with a space, would show each `\r` as `^M`.
 --- @param test IntellijLspTestResult
 --- @return string
 function M._failure_text(test)
@@ -428,7 +431,7 @@ function M._failure_text(test)
     local values = ('expected: <%s> but was: <%s>'):format(test.expected or '', test.actual or '')
     message = message ~= '' and (message .. ': ' .. values) or values
   end
-  return message
+  return (message:gsub('\r\n', '\n'))
 end
 
 --- The class and method a runner location names.
