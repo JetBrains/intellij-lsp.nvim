@@ -2459,6 +2459,43 @@ do
   vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
 end
 
+-- Regression (GH #10): Neovim runs `on_exit` in a fast event, and `reset` from there closed the line
+-- through `strdisplaywidth`, which raised E5560. That aborted the rest of `on_exit` and left the
+-- dots ticking on a "Starting server" line for a dead client. Here a libuv timer callback stands in
+-- for `on_exit`, which is the same kind of fast context.
+do
+  local SID = 4545
+  local real_get, real_echo = vim.lsp.get_client_by_id, vim.api.nvim_echo
+  local real_flag = status._progress_messages
+  status._progress_messages = true
+  local closes = {}
+  vim.lsp.get_client_by_id = function(id) return id == SID and { name = client.NAME, initialized = false } or nil end
+  vim.api.nvim_echo = function(chunks, _, opts)
+    if opts.kind == 'progress' and opts.status ~= 'running' then table.insert(closes, opts.status) end
+    return opts.id or 9
+  end
+  status.setup_autocmds()
+  status.starting(SID)
+  check('fast reset: the starting line is open', status.get(SID) and status.get(SID).msg_id ~= nil)
+
+  local ok, err
+  local timer = vim.uv.new_timer()
+  timer:start(0, 0, function()
+    timer:close()
+    ok, err = pcall(status.reset, SID)
+  end)
+  vim.wait(1000, function() return ok ~= nil and status.get(SID) == nil end, 10)
+  check('fast reset: no error from a fast event', ok == true, err)
+  check('fast reset: state cleared once back on the main loop', status.get(SID) == nil, vim.inspect(status.get(SID)))
+  check('fast reset: the line is closed', closes[1] == 'success', vim.inspect(closes))
+
+  -- From the main loop, so a failure above does not leave a live line behind for later checks.
+  status.reset(SID)
+  status.teardown_autocmds()
+  status._progress_messages = real_flag
+  vim.lsp.get_client_by_id, vim.api.nvim_echo = real_get, real_echo
+end
+
 -- SIGKILL from outside is nearly always the OOM killer; Neovim's own exit message only names the signal.
 check('killed: no message for a normal exit', client._killed_message(nil, 1400) == nil)
 check('killed: no message for SIGTERM', client._killed_message(15, 1400) == nil)

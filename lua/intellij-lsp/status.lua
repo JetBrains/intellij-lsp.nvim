@@ -553,8 +553,17 @@ function M.starting(client_id)
 end
 
 --- Clears state for a client that has stopped, so a restart starts from a clean slate.
+---
+--- `on_exit` calls this, and Neovim runs `on_exit` in a fast event, where closing the line's
+--- `strdisplaywidth` and `nvim_echo` are refused. The error skipped the rest of `on_exit` -- the
+--- cache release and the exit-code notices -- and left the dots ticking on a "Starting server" line
+--- for a client that was gone. Deferring is safe because client ids are never reused: a restart in
+--- the meantime gets a fresh entry, never this one.
 --- @param client_id integer
 function M.reset(client_id)
+  if vim.in_fast_event() then
+    return vim.schedule(function() M.reset(client_id) end)
+  end
   finish(client_id)
   by_client[client_id] = nil
   -- After the state is dropped, not just after `finish`: that call still saw this client's entry, and
