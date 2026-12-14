@@ -453,7 +453,10 @@ completion_delay
     already in flight is never cancelled by further keystrokes. Default: 100.
 
 enter_accepts_completion
-    Map <CR> to accept the selected completion. Default: true.
+    Map <CR> to accept the selected completion. Pressed while the menu still
+    shows the reply for the text before your last key, <CR> waits up to half
+    a second for the server's reply to what you typed, and accepts its top
+    item. Default: true.
 
 references
     `grr` opens a quickfix list that live-previews the selected reference.

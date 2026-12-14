@@ -622,6 +622,11 @@ function M.menu_columns(item)
   return columns
 end
 
+--- Where each buffer's latest completion reply was asked for, and which client gave it: what
+--- `menu_behind` holds the cursor against.
+--- @type table<integer, { client_id: integer, position: lsp.Position }>
+local answered = {}
+
 --- Every fix a completion result needs, in order: `rebase_as_is_indent` reads `range`.
 --- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
 --- @param bufnr integer
@@ -632,6 +637,73 @@ function M.fix_completion(result, bufnr, client_id, ctx)
   M.rebase_as_is_indent(result, bufnr)
   M.ask_again_while_typing(result)
   if client_id then M.drop_stale_menu_items(result, client_id, ctx) end
+  local position = type(result) == 'table' and vim.tbl_get(ctx or {}, 'params', 'position')
+  if client_id and position and ctx.bufnr then
+    answered[ctx.bufnr] = { client_id = client_id, position = position }
+  end
+end
+
+--- Whether a completion request from this buffer to this client is still unanswered.
+--- @param client vim.lsp.Client
+--- @param bufnr integer
+--- @return boolean
+local function completion_in_flight(client, bufnr)
+  for _, r in pairs(client.requests) do
+    if r.type == 'pending' and r.method == 'textDocument/completion' and r.bufnr == bufnr then
+      return true
+    end
+  end
+  return false
+end
+
+--- The client whose reply the completion menu shows, when that reply was asked for somewhere the
+--- cursor has since left: what was typed after it has only filtered the menu, and Neovim has ranked
+--- what is left by its own score. Nil when the menu holds the reply for the cursor, or none of the
+--- last answering client's items.
+--- @param bufnr integer
+--- @return vim.lsp.Client?
+local function menu_behind(bufnr)
+  local last = answered[bufnr]
+  local client = last and vim.lsp.get_client_by_id(last.client_id)
+  if not client then return nil end
+  local here = vim.lsp.util.make_position_params(0, client.offset_encoding).position
+  if here.line == last.position.line and here.character == last.position.character then return nil end
+  for _, item in ipairs(vim.fn.complete_info({ 'items' }).items or {}) do
+    if vim.tbl_get(item, 'user_data', 'nvim', 'lsp', 'client_id') == client.id then return client end
+  end
+  return nil
+end
+
+--- The longest Enter waits for the completion menu to catch up with the text.
+M._enter_wait_ms = 500
+
+--- Waits, at most `_enter_wait_ms`, until the completion menu holds the server's reply for the text
+--- as typed, or closes.
+---
+--- Each key typed with the menu open asks again (`ask_again_while_typing`), but the menu shows the
+--- old reply until the new one lands, filtered and in Neovim's order. That takes a round trip, and
+--- Enter pressed straight after the last letter came first: `StringBu` and Enter on 0.11 inserted
+--- `FastStringBuffer`, the top of the reply for `StringB`. Neovim also asks only after a delay,
+--- which Enter can beat with nothing in flight yet, so this asks itself then. `get` cancels that
+--- delay, and nothing is in flight to cancel.
+--- @param bufnr integer
+function M.wait_for_menu(bufnr)
+  local deadline = vim.uv.hrtime() + M._enter_wait_ms * 1e6
+  local asked = false
+  while vim.fn.pumvisible() ~= 0 do
+    local client = menu_behind(bufnr)
+    local left = math.floor((deadline - vim.uv.hrtime()) / 1e6)
+    if not client or left <= 0 then return end
+    if not completion_in_flight(client, bufnr) then
+      -- Asked and answered, and still behind: nothing else is coming.
+      if asked then return end
+      asked = true
+      vim.lsp.completion.get()
+    end
+    vim.wait(left, function()
+      return vim.fn.pumvisible() == 0 or not menu_behind(bufnr) or not completion_in_flight(client, bufnr)
+    end, 5)
+  end
 end
 
 --- Strips VS Code's codicon markup (`$(play) Run`) from every lens title in a codeLens result.
@@ -759,7 +831,8 @@ end
 ---
 --- This does not disturb the server's ranking: the built-in only fuzzy-*sorts* complete results,
 --- keeping `sortText` order otherwise, and `ask_again_while_typing` marks every result incomplete.
---- Between a key and the reply to it, Neovim does rank what is left by its own score.
+--- Between a key and the reply to it, Neovim does rank what is left by its own score, and Enter waits
+--- for that reply (`wait_for_menu`).
 ---
 --- Set `completeopt = false` to keep your own value; otherwise the flags are appended to what you
 --- already have, and an explicit string or table replaces it.
@@ -821,19 +894,10 @@ function M.setup_word_triggers(client, bufnr, cfg)
   local retrigger = false
   local group = vim.api.nvim_create_augroup('IntellijLspWordTrigger' .. bufnr, { clear = true })
 
-  local function completion_in_flight()
-    for _, r in pairs(client.requests) do
-      if r.type == 'pending' and r.method == 'textDocument/completion' and r.bufnr == bufnr then
-        return true
-      end
-    end
-    return false
-  end
-
   local function request()
     retrigger = false
     if vim.api.nvim_get_current_buf() ~= bufnr or vim.fn.mode():sub(1, 1) ~= 'i' then return end
-    if completion_in_flight() then
+    if completion_in_flight(client, bufnr) then
       retrigger = true
       return
     end
@@ -882,21 +946,28 @@ end
 --- default `completeopt` is `menu,popup`, which contains no `noselect` to remove, and Neovim still
 --- leaves no item preselected. So the option alone cannot fix Enter; only a mapping can.
 ---
---- `pumvisible()` is checked at expansion time, so Enter keeps opening a new line whenever no menu
---- is up. Buffer-local, so other filetypes keep whatever `<CR>` they had.
+--- `pumvisible()` is checked when Enter is pressed, so Enter keeps opening a new line whenever no
+--- menu is up. Buffer-local, so other filetypes keep whatever `<CR>` they had.
+---
+--- A menu still showing the reply for shorter text is first given time to catch up
+--- (`wait_for_menu`). That is why this is not an `<expr>` mapping: the reply calls `complete()`,
+--- which an expression may not.
 ---
 --- Set `enter_accepts_completion = false` to keep your own mapping.
 --- @param bufnr integer
 function M.setup_enter_mapping(bufnr)
   vim.keymap.set('i', '<CR>', function()
-    if vim.fn.pumvisible() == 0 then return '<CR>' end
-    -- With nothing selected, <C-y> would accept "the typed text" and swallow the newline; <C-n>
-    -- first moves onto the first entry so there is something to accept.
-    local selected = vim.fn.complete_info({ 'selected' }).selected
-    return selected == -1 and '<C-n><C-y>' or '<C-y>'
+    M.wait_for_menu(bufnr)
+    local keys = '<CR>'
+    if vim.fn.pumvisible() ~= 0 then
+      -- With nothing selected, <C-y> would accept "the typed text" and swallow the newline; <C-n>
+      -- first moves onto the first entry so there is something to accept.
+      keys = vim.fn.complete_info({ 'selected' }).selected == -1 and '<C-n><C-y>' or '<C-y>'
+    end
+    -- In front of anything typed meanwhile, as a mapping's own keys would be.
+    vim.api.nvim_feedkeys(vim.keycode(keys), 'ni', false)
   end, {
     buffer = bufnr,
-    expr = true,
     desc = 'IntelliJ: accept completion, or newline when no menu is open',
   })
 end

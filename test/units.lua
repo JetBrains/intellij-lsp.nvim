@@ -883,6 +883,8 @@ local requests, cancels = {}, 0
 local faux_latency = 0
 -- Whether the faux server calls its list complete, as the real one does once it holds every match.
 local faux_complete = false
+-- When set, the items for the line, in place of the dotted pair.
+local faux_items = nil
 
 --- Minimal server: one trigger character, FQ filterText, edits anchored at the start of the
 --- dotted expression -- the shape `LSJavaCompletionProvider` produces. Distinct request ids and the
@@ -906,7 +908,7 @@ local function faux_server(dispatch)
         local range = { start = { line = 0, character = from }, ['end'] = { line = 0, character = #line } }
         local result = {
           isIncomplete = not faux_complete,
-          items = {
+          items = faux_items and faux_items(line) or {
             { label = 'util', filterText = 'java.util', textEdit = { range = range, newText = 'java.util' } },
             { label = 'time', filterText = 'java.time', textEdit = { range = range, newText = 'java.time' } },
           },
@@ -1026,6 +1028,43 @@ else
   check('typing on after a complete list asks again', vim.deep_equal(requests, { 'import java.', 'import java.u' }),
     vim.inspect(requests))
   faux_complete = false
+
+  -- Enter pressed straight after a key waits for the reply to the text as typed. The menu still
+  -- held the reply for the shorter text, filtered, and Enter took its top: `StringBu` and Enter
+  -- inserted `FastStringBuffer`, from the reply for `StringB`. In one feedkeys batch nothing has
+  -- asked for `Foo` yet when Enter comes, as when Enter beats Neovim's own delay.
+  faux_latency = 60
+  faux_items = function(line) return { { label = line:match('Foo$') and 'FooNew' or 'FooOld' } } end
+  client.setup_enter_mapping(lsp_buf)
+  requests = {}
+  vim.api.nvim_feedkeys(vim.keycode('ccFo<C-r>=v:lua._units_pump()<CR>o<CR><Esc>'), 'tx', false)
+  local after_enter = vim.api.nvim_buf_get_lines(lsp_buf, 0, -1, false)
+  check('Enter right after a key takes the reply for the text as typed', vim.deep_equal(after_enter, { 'FooNew' }),
+    vim.inspect({ after_enter, requests }))
+  -- Whatever is still on its way lands here, in Normal mode, not in the next case's menu.
+  vim.wait(faux_latency + 50)
+
+  requests = {}
+  vim.api.nvim_feedkeys(vim.keycode('ccFo<C-r>=v:lua._units_pump()<CR><CR><Esc>'), 'tx', false)
+  after_enter = vim.api.nvim_buf_get_lines(lsp_buf, 0, -1, false)
+  check('Enter on a menu that holds the reply for the text asks nothing more',
+    vim.deep_equal(after_enter, { 'FooOld' }) and vim.deep_equal(requests, { 'Fo' }), vim.inspect({ after_enter, requests }))
+
+  -- A server slower than the wait: Enter takes what the menu shows once the wait is up.
+  faux_latency = 300
+  local enter_wait = client._enter_wait_ms
+  client._enter_wait_ms = 50
+  _G._units_pump_menu = function()
+    vim.wait(1000, function() return vim.fn.pumvisible() ~= 0 end, 10)
+    return ''
+  end
+  vim.api.nvim_feedkeys(vim.keycode('ccFo<C-r>=v:lua._units_pump_menu()<CR>o<CR><Esc>'), 'tx', false)
+  after_enter = vim.api.nvim_buf_get_lines(lsp_buf, 0, -1, false)
+  check('Enter waits no longer than its limit', vim.deep_equal(after_enter, { 'FooOld' }), vim.inspect(after_enter))
+  vim.wait(faux_latency + 100)
+  client._enter_wait_ms = enter_wait
+  faux_items, faux_latency = nil, 0
+  vim.keymap.del('i', '<CR>', { buffer = lsp_buf })
 
   vim.lsp.stop_client(client_id, true)
 end
