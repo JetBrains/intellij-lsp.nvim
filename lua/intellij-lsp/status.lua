@@ -54,6 +54,16 @@
 --- application has booted. That is about a second on a laptop and 5-10 seconds on a slow VM or a
 --- cold disk, with nothing on screen. So the line opens at the spawn, reading `M.STARTING`, and
 --- hands over to whatever the server reports first. See `M.starting`.
+---
+--- Under `progress = 'auto'`, the default, the running line steps aside when any other plugin
+--- displays LSP progress (fidget.nvim and noice.nvim are two examples): such a plugin reads the
+--- same `LspProgress` stream, and two renderings of one progress is noise. With such a plugin present
+--- the message area shows no progress line at all -- not the `M.STARTING` line either, since someone
+--- who chose a progress plugin wants progress there and only there. The one exception is `M.PARKED`:
+--- a server waiting on a license sends nothing, so the other plugin would leave its last phase
+--- standing as though the work had stalled. The check runs on every report rather than once at
+--- `setup()`, since such plugins are commonly lazy-loaded on `LspAttach`, after this plugin is set
+--- up. See `M.other_listener`.
 
 local M = {}
 
@@ -303,6 +313,9 @@ local dot_timer = nil
 --- `progress` setting, and must open no line that nothing will ever update or close.
 local enabled = false
 
+--- Whether the running line steps aside for another progress UI (`progress = 'auto'`).
+local auto = false
+
 --- The animation frame, shared by every client rather than held per client.
 ---
 --- The dots are a clock, not per-client state. Two attached clients animating on independent timers
@@ -395,6 +408,36 @@ function M._legacy_echo(line, owner)
     end
     pcall(vim.api.nvim_echo, { { text } }, false, {})
   end, LEGACY_COALESCE_MS)
+end
+
+--- Another consumer of LSP progress in the session, described in a few words, or nil if none is seen.
+---
+--- Two ways in: an `LspProgress` autocmd outside this plugin's own groups (fidget.nvim registers an
+--- ungrouped one), and a `$/progress` handler that is no longer Neovim's own (fidget's legacy mode,
+--- and other UIs that wrap the handler). Neither can see a statusline that calls `vim.lsp.status()`,
+--- which registers nothing; `progress = false` covers that one. A listener that is not a UI at all
+--- -- a logging autocmd, say -- is counted too, and `progress = true` overrides it.
+---
+--- Neovim registers no `LspProgress` autocmd of its own, so anything found here was put there by a
+--- plugin or the user. This plugin has more than one of its own -- client.lua watches the init
+--- progress for a failed `initialize` -- so every `IntellijLsp*` group is skipped, not just this
+--- module's: counting the init watcher made `auto` step aside in every session, fidget or not.
+--- @return string|nil
+function M.other_listener()
+  for _, au in ipairs(vim.api.nvim_get_autocmds({ event = 'LspProgress' })) do
+    if not (au.group_name or ''):find('^IntellijLsp') then
+      local name = au.group_name or (au.desc ~= '' and au.desc) or nil
+      return 'an LspProgress autocmd' .. (name and (' (' .. name .. ')') or '')
+    end
+  end
+  local handler = vim.lsp.handlers['$/progress']
+  if type(handler) == 'function' then
+    local source = debug.getinfo(handler, 'S').source or ''
+    if not source:find('vim[/\\]lsp[/\\]handlers%.lua$') then
+      return 'a replaced $/progress handler (' .. source:gsub('^@', '') .. ')'
+    end
+  end
+  return nil
 end
 
 --- Creates or updates the client's single in-place progress message.
@@ -520,12 +563,30 @@ end
 --- On 0.11 the closing frame is echoed only when it says something nothing else does. A client that
 --- stopped has no final text to give, and at `ready-for-test` progress.lua's notification is already
 --- the last word; a "Ready" echo right behind it would stack under it and raise the hit-enter prompt.
+---
+--- `clear` empties the message line instead. That is the close for a line stepping aside for another
+--- progress plugin: any text left there, the server's phase or "Ready", is the duplicate the step
+--- aside exists to remove. Neovim has no call that deletes a message, but an update with empty text
+--- and no `title` draws nothing at all; with the title kept it would leave a bare "IntelliJ LSP:".
 --- @param client_id integer
 --- @param final string|nil text for the closing frame; omitted leaves the last text in place
 --- @param announced boolean|nil another message already reports the completion
-local function finish(client_id, final, announced)
+--- @param clear boolean|nil leave the message line empty
+local function finish(client_id, final, announced, clear)
   local st = by_client[client_id]
   if not st or not st.msg_id then return end
+
+  if clear and M._progress_messages then
+    pcall(vim.api.nvim_echo, { { '' } }, false, {
+      id = st.msg_id,
+      kind = 'progress',
+      source = 'intellij-lsp',
+      status = 'success',
+    })
+    st.msg_id = nil
+    sync_dots()
+    return
+  end
 
   if not M._progress_messages then
     M._legacy_echo(final and not announced and M._legacy_line(final) or nil, client_id)
@@ -548,6 +609,24 @@ local function finish(client_id, final, announced)
   sync_dots()
 end
 
+--- Shows the client's current state, or, when another plugin displays LSP progress (`auto`), closes
+--- the line instead.
+---
+--- `M.PARKED` is kept open even then: it is not a server report, and says why nothing moves. A line
+--- open when the other plugin turns up -- lazy-loaded after the spawn or the first report -- is closed
+--- by the next report, so the session ends up with one rendering either way.
+--- @param client_id integer
+local function paint(client_id)
+  local st = by_client[client_id]
+  if not st then return end
+  local parked = select(3, M.text(client_id, st))
+  if auto and not parked and M.other_listener() then
+    finish(client_id, nil, nil, true)
+    return
+  end
+  report(client_id)
+end
+
 --- Opens the line for a server that was just spawned, before it has said anything.
 ---
 --- Skipped for a client that already has a line or has finished `initialize`: `vim.lsp.start` hands
@@ -555,6 +634,8 @@ end
 --- @param client_id integer|nil what `vim.lsp.start` returned; nil when the spawn failed
 function M.starting(client_id)
   if not enabled or not client_id or by_client[client_id] then return end
+  -- Another plugin displays progress, and the user wants it there only; see the module header.
+  if auto and M.other_listener() then return end
   local c = vim.lsp.get_client_by_id(client_id)
   if not c or c.initialized then return end
 
@@ -589,15 +670,18 @@ end
 function M.teardown_autocmds()
   pcall(vim.api.nvim_del_augroup_by_name, 'IntellijLspStatus')
   enabled = false
+  auto = false
   -- With the subscriptions gone nothing will ever repaint again, so a surviving handle would tick
   -- into a loop that finds nothing to do. `progress = false` on a re-`setup()` runs exactly this.
   stop_dots()
 end
 
 --- Subscribes to the events that drive the report. Safe to call more than once.
-function M.setup_autocmds()
+--- @param opts { auto: boolean|nil }|nil `auto`: step aside for another progress UI, see `paint`
+function M.setup_autocmds(opts)
   local group = vim.api.nvim_create_augroup('IntellijLspStatus', { clear = true })
   enabled = true
+  auto = opts ~= nil and opts.auto == true
 
   -- Plugin managers re-run specs, so this may well be the second call. The augroup above replaces
   -- itself via `clear = true`, but a libuv handle has no such affordance -- it has to be released
@@ -627,7 +711,7 @@ function M.setup_autocmds()
         -- During startup, once every token has ended the index is still being flushed, so the line
         -- stays open until `ready-for-test`; closing it here would blank the area during the final
         -- wait. After startup a live token means a real re-index is running, and stays visible.
-        report(data.client_id)
+        paint(data.client_id)
       end
 
       -- This report may have opened the first line the dots apply to, or moved the last one onto a
@@ -659,7 +743,9 @@ function M.setup_autocmds()
       if not data or not data.view then return end
       local st = by_client[data.client_id]
       if not st or not st.msg_id then return end
-      report(data.client_id)
+      -- `paint`, not `report`: with another progress UI present, a license ending the parking closes
+      -- the line rather than bringing back the server's text, which that UI already shows.
+      paint(data.client_id)
       sync_dots()
     end,
   })

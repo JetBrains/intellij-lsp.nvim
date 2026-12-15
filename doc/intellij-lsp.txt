@@ -532,7 +532,14 @@ nowrap
     like IntelliJ's default. Default: false.
 
 progress
-    Report import and indexing phase in the message area. Default: true.
+    Report import and indexing phase in the message area. Default: 'auto'.
+    'auto' leaves the running phase to any other plugin that displays LSP
+    progress (fidget.nvim and noice.nvim are examples): with one present,
+    the message area shows no progress line, except while the server
+    waits for a license, which such a plugin cannot show. true always
+    shows the full line; false shows none of it.
+    A statusline that calls |vim.lsp.status()| is not detected; use
+    false with one.
 
 single_key_select
     Answer numbered prompts with a bare digit. Default: true.

@@ -157,7 +157,7 @@ require('intellij-lsp').setup({
   nowrap = false,                 -- set 'nowrap' like IntelliJ's default
 
   -- Messages ----------------------------------------------------------------
-  progress = true,                -- import and indexing progress on one line in the message area
+  progress = 'auto',              -- import and indexing progress on one line in the message area; 'auto' steps aside when another plugin shows LSP progress (e.g. fidget.nvim)
   build_output = 'on_failure',    -- open the output panel during import: 'always' | 'on_failure' | 'never'
   single_key_select = true,       -- answer numbered prompts with a bare digit
 

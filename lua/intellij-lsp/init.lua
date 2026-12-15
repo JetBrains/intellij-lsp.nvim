@@ -95,8 +95,11 @@ local M = {}
 ---                                 (default true)
 --- @field nowrap boolean|nil       set 'nowrap', so a long line scrolls right instead of wrapping,
 ---                                 like IntelliJ's default (default false)
---- @field progress boolean|nil     report import and indexing phase in the message area, on one
----                                 self-updating line (default true)
+--- @field progress boolean|'auto'|nil  report import and indexing phase in the message area, on one
+---                                 self-updating line. 'auto' (default) leaves the running phase to
+---                                 any other plugin that displays LSP progress (fidget.nvim, for
+---                                 one), keeping only the license-wait line; true always
+---                                 shows it; false never does
 --- @field build_output string|nil  when the output panel opens with the build tool's import log:
 ---                                 'always' (on every import start), 'on_failure' (default) or
 ---                                 'never'; `:IntellijLspOutput` opens it by hand at any time
@@ -633,7 +636,7 @@ local function finish_setup()
   -- teardown matters because plugin managers re-run specs, so setup() may run again with the flag
   -- flipped off, and the handlers from the previous call would otherwise survive.
   if M.config.progress then
-    status.setup_autocmds()
+    status.setup_autocmds({ auto = M.config.progress == 'auto' })
   else
     status.teardown_autocmds()
   end
@@ -795,7 +798,7 @@ function M.setup(opts)
     rename_files = false,
     colorscheme = true,
     nowrap = false,
-    progress = true,
+    progress = 'auto',
     build_output = 'on_failure',
     single_key_select = true,
     git = true,
