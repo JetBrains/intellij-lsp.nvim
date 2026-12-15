@@ -313,6 +313,20 @@ local function check_running_clients()
   end
 end
 
+--- Says which progress display is in charge under `progress = 'auto'`, since the line going quiet
+--- when another plugin displays LSP progress would otherwise look like a broken setting.
+--- @param cfg table
+local function check_progress(cfg)
+  if cfg.progress ~= 'auto' then return end
+  local other = require('intellij-lsp.status').other_listener()
+  if other then
+    vim.health.info('progress: another progress UI is listening (' .. other .. '), so the message area shows'
+      .. ' no progress line, except while the server waits for a license; set progress = true for the full line')
+  else
+    vim.health.info('progress: import and indexing phase shown in the message area')
+  end
+end
+
 function M.check()
   vim.health.start('intellij-lsp')
 
@@ -324,6 +338,7 @@ function M.check()
   check_eula(cfg)
   check_root_and_build_system()
   check_running_clients()
+  check_progress(cfg)
 end
 
 return M

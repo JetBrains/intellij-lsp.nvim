@@ -2413,6 +2413,114 @@ do
   status._progress_messages = real_flag
 end
 
+-- `progress = 'auto'`: with fidget.nvim installed the same percentage showed twice, once in fidget's
+-- window and once in the message area. The running line steps aside for another progress UI, and
+-- keeps only what that UI cannot show: the line before the server's first report, the license wait,
+-- and the notification at ready-for-test.
+do
+  local licensing = require('intellij-lsp.licensing')
+  local progress_mod = require('intellij-lsp.progress')
+  local SID = 4347
+  local real_get, real_echo, real_notify = vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify
+  local real_handler = vim.lsp.handlers['$/progress']
+  -- The 0.12 path, which the stubbed nvim_echo lets any Neovim run.
+  local real_flag = status._progress_messages
+  status._progress_messages = true
+  local echoes, notes = {}, {}
+  local fake = { name = client.NAME, initialized = false }
+  vim.lsp.get_client_by_id = function(id) return id == SID and fake or nil end
+  vim.api.nvim_echo = function(chunks, _, opts)
+    if opts.kind == 'progress' then table.insert(echoes, { status = opts.status, text = chunks[1][1], title = opts.title }) end
+    return opts.id or 7
+  end
+  vim.notify = function(msg) table.insert(notes, msg) end
+  local function fire(kind, title, message, percentage)
+    vim.api.nvim_exec_autocmds('LspProgress', { data = { client_id = SID, params = {
+      token = 'a1', value = { kind = kind, title = title, message = message, percentage = percentage },
+    } } })
+  end
+
+  check('auto: nothing else listening at first', status.other_listener() == nil, status.other_listener())
+  -- The plugin's own init watcher listens for `LspProgress` too, and once counted as another UI.
+  client.watch_init()
+  check('auto: the plugin\'s own listeners do not count', status.other_listener() == nil, status.other_listener())
+
+  -- Alone, 'auto' behaves exactly like true.
+  status.setup_autocmds({ auto = true })
+  status.starting(SID)
+  fire('begin', 'Indexing', '10%', 10)
+  check('auto, alone: the running line shows', echoes[#echoes].status == 'running' and echoes[#echoes].text == 'Indexing',
+    vim.inspect(echoes[#echoes]))
+  status.reset(SID)
+
+  -- An ungrouped autocmd, as fidget.nvim registers it.
+  local other = vim.api.nvim_create_autocmd('LspProgress', { callback = function() end, desc = 'fidget' })
+  check('auto: an outside autocmd is seen', (status.other_listener() or ''):find('fidget', 1, true) ~= nil,
+    status.other_listener())
+
+  echoes = {}
+  status.starting(SID)
+  check('auto, other UI: no starting line', #echoes == 0 and status.get(SID) == nil, vim.inspect(echoes))
+  fire('begin', 'Initializing server', 'Initializing IntelliJ')
+  fire('report', 'Indexing', '48%', 48)
+  check('auto, other UI: server reports echo nothing', #echoes == 0, vim.inspect(echoes))
+  status.reset(SID)
+
+  -- The other plugin lazy-loaded after the spawn: the starting line is already open.
+  vim.api.nvim_del_autocmd(other)
+  status.starting(SID)
+  other = vim.api.nvim_create_autocmd('LspProgress', { callback = function() end, desc = 'fidget' })
+  fire('begin', 'Indexing', '47%', 47)
+  check('auto, late other UI: the next report closes the line', status.get(SID).msg_id == nil
+    and echoes[#echoes].status == 'success', vim.inspect(echoes[#echoes]))
+  -- Closed with the phase as its text, the line left "IntelliJ LSP: Initializing server" on screen:
+  -- the very duplicate it was stepping aside to remove.
+  check('auto, late other UI: the closed line is left empty', echoes[#echoes].text == '' and echoes[#echoes].title == nil,
+    vim.inspect(echoes[#echoes]))
+  local count = #echoes
+  fire('report', 'Indexing', '49%', 49)
+  check('auto, late other UI: later reports echo nothing', #echoes == count, vim.inspect(echoes))
+
+  -- The license wait is not a server report, so the other UI would leave the last phase standing.
+  licensing._set(SID, { featuresDeclined = true, parkedReason = 'StartedUnlicensed' })
+  fire('report', 'Indexing', '49%', 49)
+  check('auto, other UI: the license wait still shows', echoes[#echoes].text == status.PARKED
+    and status.get(SID).msg_id ~= nil, vim.inspect(echoes[#echoes]))
+  licensing._set(SID, { activeLicense = { source = 'activationCode', status = 'Valid', product = 'intellij-server' } })
+  check('auto, other UI: a license closes the line instead of reopening the phase',
+    status.get(SID).msg_id == nil and echoes[#echoes].status == 'success' and echoes[#echoes].text == '',
+    vim.inspect(echoes[#echoes]))
+
+  fire('end', 'Indexing')
+  progress_mod.handlers()['intellij/ready-for-test'](nil, nil, { client_id = SID })
+  check('auto, other UI: readiness is still announced', notes[#notes] == 'IntelliJ LSP: indexing complete', notes[#notes])
+
+  -- true overrides the detection.
+  status.reset(SID)
+  progress_mod.reset(SID)
+  status.setup_autocmds({ auto = false })
+  echoes = {}
+  fire('begin', 'Indexing', '5%', 5)
+  check('progress = true: the running line shows despite the other UI', echoes[#echoes]
+    and echoes[#echoes].status == 'running', vim.inspect(echoes[#echoes]))
+
+  vim.api.nvim_del_autocmd(other)
+  -- A wrapped `$/progress` handler, as fidget's legacy mode and other UIs install.
+  vim.lsp.handlers['$/progress'] = function(...) return real_handler(...) end
+  check('auto: a replaced $/progress handler is seen', (status.other_listener() or ''):find('handler', 1, true) ~= nil,
+    status.other_listener())
+  vim.lsp.handlers['$/progress'] = real_handler
+  check('auto: Neovim\'s own handler is not', status.other_listener() == nil, status.other_listener())
+  pcall(vim.api.nvim_del_augroup_by_name, 'IntellijLspInitWatch')
+
+  status.teardown_autocmds()
+  status.reset(SID)
+  licensing.reset(SID)
+  progress_mod.reset(SID)
+  vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
+  status._progress_messages = real_flag
+end
+
 -- Neovim 0.11: `nvim_echo` rejects `kind = 'progress'` ("invalid key: kind"), and the pcall around it
 -- swallowed every report, so a whole import went by with nothing on screen. The fallback is a plain
 -- echo, coalesced so that a burst of reports is one echo and never stacks into the hit-enter prompt.
