@@ -41,9 +41,9 @@ function M._to_diagnostics(items, bufnr, client)
     out[#out + 1] = {
       bufnr = bufnr,
       lnum = range.start.line,
-      col = vim.lsp.util._get_line_byte_from_position(bufnr, range.start, client.offset_encoding),
+      col = require('intellij-lsp.position').byte_col(bufnr, range.start, client.offset_encoding),
       end_lnum = range['end'].line,
-      end_col = vim.lsp.util._get_line_byte_from_position(bufnr, range['end'], client.offset_encoding),
+      end_col = require('intellij-lsp.position').byte_col(bufnr, range['end'], client.offset_encoding),
       severity = d.severity,
       message = d.message,
       source = d.source or 'intellij compiler',

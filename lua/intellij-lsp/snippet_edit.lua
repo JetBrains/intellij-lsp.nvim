@@ -88,8 +88,8 @@ function M.apply(uri, edit, offset_encoding)
   local range = edit.range
   local start_line = range.start.line
   local end_line = range['end'].line
-  local start_col = vim.lsp.util._get_line_byte_from_position(bufnr, range.start, offset_encoding)
-  local end_col = vim.lsp.util._get_line_byte_from_position(bufnr, range['end'], offset_encoding)
+  local start_col = require('intellij-lsp.position').byte_col(bufnr, range.start, offset_encoding)
+  local end_col = require('intellij-lsp.position').byte_col(bufnr, range['end'], offset_encoding)
 
   vim.api.nvim_buf_set_text(bufnr, start_line, start_col, end_line, end_col, {})
   vim.api.nvim_win_set_cursor(0, { start_line + 1, start_col })

@@ -17,6 +17,16 @@ local function check(name, cond, detail)
   end
 end
 
+--- Force-stops the clients with these ids. `vim.lsp.stop_client` is deprecated in 0.13, and
+--- `Client:stop(true)` is the same call on every supported Neovim (0.11 made the methods colon calls).
+--- @param ... integer|nil
+local function stop_clients(...)
+  for _, id in ipairs({ ... }) do
+    local c = vim.lsp.get_client_by_id(id)
+    if c then c:stop(true) end
+  end
+end
+
 -- Path-shaped fixtures: these checks are pure string/hash logic and touch no real bundle.
 local BUNDLE = vim.fs.normalize(vim.fn.tempname() .. '-bundle')
 local SERVER = BUNDLE .. '/bin/intellij-server'
@@ -708,7 +718,7 @@ local function stub_server(dispatch)
       return true
     end,
     is_closing = function() return false end,
-    terminate = function() end,
+    terminate = function() dispatch.on_exit(0, 15) end,
   }
 end
 
@@ -753,7 +763,7 @@ else
     client.find_ancestor_client('/definitely/elsewhere/Foo.java') == nil)
   check('an empty path finds nothing', client.find_ancestor_client('') == nil)
 
-  vim.lsp.stop_client(eager_id, true)
+  stop_clients(eager_id)
 end
 
 -- ---------------------------------------------------------------------------
@@ -929,7 +939,7 @@ local function faux_server(dispatch)
       return true
     end,
     is_closing = function() return false end,
-    terminate = function() end,
+    terminate = function() dispatch.on_exit(0, 15) end,
   }
 end
 
@@ -1066,7 +1076,7 @@ else
   faux_items, faux_latency = nil, 0
   vim.keymap.del('i', '<CR>', { buffer = lsp_buf })
 
-  vim.lsp.stop_client(client_id, true)
+  stop_clients(client_id)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1107,7 +1117,7 @@ do
         return true
       end,
       is_closing = function() return exited end,
-      terminate = function() end,
+      terminate = function() dispatch.on_exit(0, 15) end,
     }
   end
 
@@ -1194,7 +1204,7 @@ do
         return true
       end,
       is_closing = function() return false end,
-      terminate = function() end,
+      terminate = function() dispatch.on_exit(0, 15) end,
     }
   end
 
@@ -1282,7 +1292,7 @@ do
           return true
         end,
         is_closing = function() return exited end,
-        terminate = function() end,
+        terminate = function() dispatch.on_exit(0, 15) end,
       }
     end
   end
@@ -1351,7 +1361,7 @@ local function formatting_server(dispatch)
       return true
     end,
     is_closing = function() return false end,
-    terminate = function() end,
+    terminate = function() dispatch.on_exit(0, 15) end,
   }
 end
 
@@ -1370,7 +1380,7 @@ else
   -- The payoff: _set_defaults reads that capability on attach and installs formatexpr, which is
   -- what makes `gq` reformat a selection.
   check('formatexpr is installed', vim.bo[fmt_buf].formatexpr == 'v:lua.vim.lsp.formatexpr()', vim.bo[fmt_buf].formatexpr)
-  vim.lsp.stop_client(fmt_id, true)
+  stop_clients(fmt_id)
 end
 
 -- No patching any more: a server without the capability keeps it absent. `stub_server` above
@@ -1859,7 +1869,7 @@ if snip_client and snip_client.initialized then
   check('a current snippet edit still expands',
     current_lines[1] == 'class Again {' and current_lines[2] == '    int x = other(x);', vim.inspect(current_lines))
   vim.lsp.util.buf_versions[snip_buf] = nil
-  vim.lsp.stop_client(snip_id, true)
+  stop_clients(snip_id)
 else
   check('snippet client starts', false)
 end
@@ -3441,7 +3451,7 @@ local function editor_server(dispatch)
       return true
     end,
     is_closing = function() return false end,
-    terminate = function() end,
+    terminate = function() dispatch.on_exit(0, 15) end,
   }
 end
 
@@ -3583,7 +3593,7 @@ else
     return ok and #cmds > 0
   end)())
 
-  vim.lsp.stop_client(ed_id, true)
+  stop_clients(ed_id)
 end
 
 -- The keymap prefix: default, override, off, and bad values reported rather than mapped.
@@ -5926,7 +5936,7 @@ end)()
     vim.inspect(notes))
 
   vim.o.hidden = hidden
-  vim.lsp.stop_client(id, true)
+  stop_clients(id)
   for _, b in ipairs({ buf, ref }) do
     if b > 0 and vim.api.nvim_buf_is_valid(b) then vim.api.nvim_buf_delete(b, { force = true }) end
   end
@@ -6218,7 +6228,7 @@ end)()
       pcall(vim.api.nvim_win_close, w, true)
     end
   end
-  vim.lsp.stop_client({ id_a, id_b }, true)
+  stop_clients(id_a, id_b)
   vim.api.nvim_buf_delete(buf_b, { force = true })
   package.loaded['dap'] = nil
   package.loaded['intellij-lsp.run'], package.loaded['intellij-lsp.debug'] = saved.run, saved.debug
@@ -6409,7 +6419,7 @@ end)()
     vim.inspect(picked))
   vim.notify = real_notify
 
-  vim.lsp.stop_client(id, true)
+  stop_clients(id)
   for _, b in pairs(bufs) do vim.api.nvim_buf_delete(b, { force = true }) end
   package.loaded['dap'] = nil
   package.loaded['intellij-lsp.run'] = saved_run
@@ -6457,7 +6467,7 @@ local function pull_server(pulls)
         return true
       end,
       is_closing = function() return false end,
-      terminate = function() end,
+      terminate = function() dispatch.on_exit(0, 15) end,
     }
   end
 end
@@ -6484,7 +6494,7 @@ local function pulls_after_edit(refresh)
   -- Long enough for the didChange debounce and the pull it triggers.
   vim.wait(refresh and 2000 or 1000, function() return #pulls > 0 end)
   return c, pulls, function()
-    vim.lsp.stop_client(id, true)
+    stop_clients(id)
     vim.api.nvim_buf_delete(buf, { force = true })
   end
 end
