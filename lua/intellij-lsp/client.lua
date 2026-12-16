@@ -237,6 +237,13 @@ end
 --- `window/showMessage` warnings on grace, parking and license-server ticket loss. The sign-in flow
 --- also needs `window.showDocument`, which Neovim's defaults already advertise: the server opens the
 --- JetBrains Account page through it, and signin.lua answers it.
+---
+--- `experimental.actionChooser`, `copyToClipboard`, `runEditorCommand` and `conflictView` announce
+--- the `intellij/` extensions that extensions.lua implements, the way the VS Code client announces
+--- them. Servers from 271.3588.0 on read these and ignore the `intellijExtensions` init option:
+--- without them a fix that asks to pick a variant or copies to the clipboard is still offered, and
+--- answers "This fix is not supported" when it runs. `editOptions` stays off: it is a form with
+--- input fields, and this client has no handler for it.
 function M.capabilities()
   local caps = vim.lsp.protocol.make_client_capabilities()
   caps.window = caps.window or {}
@@ -246,6 +253,10 @@ function M.capabilities()
   caps.workspace.workspaceEdit.snippetEditSupport = true
   caps.experimental = caps.experimental or {}
   caps.experimental.licensingUi = true
+  caps.experimental.actionChooser = true
+  caps.experimental.copyToClipboard = true
+  caps.experimental.runEditorCommand = true
+  caps.experimental.conflictView = true
   return caps
 end
 
