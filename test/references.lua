@@ -491,6 +491,50 @@ check('no grr when the server lacks referencesProvider',
   (vim.fn.maparg('grr', 'n', false, true).buffer or 0) == 0,
   vim.inspect(vim.fn.maparg('grr', 'n', false, true).buffer))
 
+-- -------------------------------------------------------------------------------------------------
+-- The user's on_attach (NVIMLSP-36)
+-- -------------------------------------------------------------------------------------------------
+
+-- Called with the client and buffer, after our own setup: a map it sets wins over ours.
+vim.cmd('enew')
+local ua_buf = vim.api.nvim_get_current_buf()
+local ua_args
+client.config('/tmp', {
+  references = true,
+  on_attach = function(c, b)
+    ua_args = { c, b }
+    vim.keymap.set('n', 'grr', '<Nop>', { buffer = b, desc = 'user grr' })
+  end,
+}).on_attach(stub, ua_buf)
+check('user on_attach gets the client and buffer',
+  ua_args ~= nil and ua_args[1] == stub and ua_args[2] == ua_buf, vim.inspect(ua_args))
+check('user on_attach runs after ours, so its maps win',
+  vim.fn.maparg('grr', 'n', false, true).desc == 'user grr',
+  vim.inspect(vim.fn.maparg('grr', 'n', false, true).desc))
+
+-- An error in it is reported, and our own setup of the buffer still happened.
+vim.cmd('enew')
+local ua_notified
+local ua_real_notify = vim.notify
+vim.notify = function(msg, level) ua_notified = { msg, level } end
+local ua_ok = pcall(client.config('/tmp', {
+  references = true,
+  on_attach = function() error('boom') end,
+}).on_attach, stub, vim.api.nvim_get_current_buf())
+vim.notify = ua_real_notify
+check('error in user on_attach does not escape', ua_ok)
+check('error in user on_attach is reported',
+  ua_notified ~= nil and ua_notified[1]:find('on_attach', 1, true) ~= nil and ua_notified[1]:find('boom', 1, true) ~= nil
+    and ua_notified[2] == vim.log.levels.ERROR, vim.inspect(ua_notified))
+check('our maps are still set when user on_attach fails',
+  vim.fn.maparg('grr', 'n', false, true).buffer == 1,
+  vim.inspect(vim.fn.maparg('grr', 'n', false, true)))
+
+-- No on_attach: nothing extra happens.
+vim.cmd('enew')
+check('no user on_attach is fine', pcall(client.config('/tmp', { references = true }).on_attach,
+  stub, vim.api.nvim_get_current_buf()))
+
 -- run() with no attached client notifies instead of throwing.
 vim.cmd('enew')
 local notified

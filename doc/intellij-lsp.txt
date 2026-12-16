@@ -483,6 +483,15 @@ signature_help
     Open the parameter popup when typing `(` or `,` inside a call. <C-S>
     in insert mode works either way. Default: true.
 
+on_attach                                             *intellij-lsp-on_attach*
+    A function(client, bufnr) called for every buffer the server attaches
+    to, after the plugin's own setup of that buffer (completion, keymaps,
+    ...), so the maps it sets win. Pass the same `on_attach` you give your
+    other servers: the plugin starts its own client, so it is never called
+    otherwise. An error in it is reported and does not stop the plugin's
+    setup. An |LspAttach| autocmd works too, but runs before the plugin's
+    own maps are set. Default: unset.
+
 keymaps                                                 *intellij-lsp-keymaps*
     Install the buffer-local <leader> maps for type and call hierarchy,
     workspace symbol search, running and debugging (see
