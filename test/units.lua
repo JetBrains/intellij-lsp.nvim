@@ -6630,6 +6630,167 @@ end)()
 end)()
 
 -- ---------------------------------------------------------------------------
+-- <leader>rr and <leader>rt while Neovim asks for the lenses again
+-- ---------------------------------------------------------------------------
+-- Both keys ask the server for the lenses themselves. Before Neovim 0.13's provider asks for a
+-- buffer's lenses, it cancels every pending lens request of the client there, theirs too. The
+-- server answers a cancelled request with RequestCancelled, which Neovim drops, so the key did
+-- nothing. Through the real on_init and on_attach. The faux server answers a lens request after a
+-- delay, and drops a cancelled one the way Neovim's RPC layer drops that answer. While `race` is
+-- set, the next lens request makes Neovim ask for the lenses twice, as two
+-- `workspace/codeLens/refresh` from the server would; 0.13 also asks on every edit.
+;(function()
+  local listeners = {}
+  for _, phase in ipairs({ 'before', 'after' }) do
+    listeners[phase] = setmetatable({}, { __index = function(t, k) t[k] = {}; return t[k] end })
+  end
+  listeners.on_session = {}
+  local runs = {}
+  package.loaded['dap'] = { listeners = listeners, adapters = {}, run = function(config) runs[#runs + 1] = config end,
+    session = function() return nil end }
+  local saved_run = package.loaded['intellij-lsp.run']
+  package.loaded['intellij-lsp.run'] = nil
+  local run_mod = require('intellij-lsp.run')
+  local test_mod = require('intellij-lsp.test')
+
+  local LENSES = {
+    { range = rng(0, 6, 7), command = { title = '$(play) Run', command = 'intellij.jvm.runMain',
+      arguments = { { mainClass = 'p.T', tool = 'maven', noDebug = true } } } },
+    { range = rng(0, 6, 7), command = { title = '$(play) Run Test', command = 'intellij.jvm.runTest',
+      arguments = { { testId = 'p.T', noDebug = true } } } },
+  }
+  -- `extra` adds a lens to every answer from then on, so a later count shows a fresh answer landed.
+  local EXTRA = { range = rng(0, 6, 7), command = { title = 'Extra', command = 'intellij.units.extra', arguments = { {} } } }
+  local state = { race = false, cancelled = 0, cancelled_ids = {}, extra = false }
+  local cmd = function(dispatch)
+    local next_id, exited = 0, false
+    local replies = {} -- notify_reply by request id, until the request is answered or cancelled
+    local lens_ids = {}
+    return {
+      request = function(method, params, callback, notify_reply)
+        if exited then return false end
+        next_id = next_id + 1
+        local id = next_id
+        replies[id] = notify_reply or function() end
+        lens_ids[id] = method == 'textDocument/codeLens' or nil
+        local function reply(result)
+          if not replies[id] then return end
+          replies[id](id)
+          replies[id] = nil
+          callback(nil, result, id)
+        end
+        if method == 'initialize' then
+          reply({ capabilities = { documentSymbolProvider = true, codeLensProvider = { resolveProvider = false } } })
+        elseif method == 'textDocument/documentSymbol' then
+          vim.schedule(function() reply({}) end)
+        elseif method == 'textDocument/codeLens' then
+          state.last_lens_uri = params.textDocument.uri
+          if state.race then
+            state.race = false
+            vim.schedule(function()
+              client.refresh_codelens(state.id)
+              client.refresh_codelens(state.id)
+            end)
+          end
+          local lenses = vim.deepcopy(LENSES)
+          if state.extra then lenses[#lenses + 1] = vim.deepcopy(EXTRA) end
+          vim.defer_fn(function() reply(lenses) end, 100)
+        elseif method == 'shutdown' then
+          reply(nil)
+        end
+        return true, id
+      end,
+      notify = function(method, params)
+        if exited then return false end
+        if method == '$/cancelRequest' and replies[params.id] then
+          if lens_ids[params.id] then
+            state.cancelled = state.cancelled + 1
+            state.cancelled_ids[params.id] = true
+          end
+          replies[params.id](params.id)
+          replies[params.id] = nil
+        elseif method == 'exit' then
+          exited = true
+          dispatch.on_exit(0, 0)
+        end
+        return true
+      end,
+      is_closing = function() return exited end,
+      terminate = function() dispatch.on_exit(0, 15) end,
+    }
+  end
+  local function held(buf)
+    if vim.fn.has('nvim-0.12') == 1 then return #vim.lsp.codelens.get({ bufnr = buf }) end
+    return #vim.lsp.codelens.get(buf)
+  end
+
+  local root = vim.fs.normalize(vim.fn.tempname() .. '-lens-race')
+  vim.fn.mkdir(root, 'p')
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_name(buf, root .. '/T.java')
+  vim.api.nvim_set_current_buf(buf)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'class T { }' })
+  state.id = vim.lsp.start(vim.tbl_extend('force', client.config(root, {}), { cmd = cmd, root_dir = root }), { bufnr = buf })
+  vim.wait(2000, function() local c = vim.lsp.get_client_by_id(state.id); return c and c.initialized end, 20)
+  vim.wait(2000, function() return held(buf) == #LENSES end, 20)
+
+  local real_notify, real_test_run = vim.notify, test_mod.run
+  local notes, picked = {}, nil
+  vim.notify = function(msg) notes[#notes + 1] = msg end
+  test_mod.run = function(args) picked = args end
+  vim.api.nvim_win_set_cursor(0, { 1, 6 })
+  local was_cancelled = state.cancelled
+  -- The ids of the keys' own lens requests.
+  local own_ids, real_request_lenses = {}, client.request_lenses
+  client.request_lenses = function(...)
+    local sent, id = real_request_lenses(...)
+    if id then own_ids[#own_ids + 1] = id end
+    return sent, id
+  end
+
+  state.race = true
+  run_mod.run_at_cursor(true)
+  vim.wait(2000, function() return #runs > 0 or #notes > 0 end, 20)
+  check('rr while Neovim asks for the lenses again: runs the main its lens names', runs[1] and runs[1].mainClass == 'p.T'
+    and #notes == 0, vim.inspect({ runs, notes }))
+
+  state.extra, state.race = true, true
+  test_mod.run_at_cursor(true)
+  vim.wait(2000, function() return picked ~= nil or #notes > 0 end, 20)
+  check('rt while Neovim asks for the lenses again: runs the test its lens names', picked and picked.testId == 'p.T'
+    and #notes == 0, vim.inspect({ picked, notes }))
+
+  -- Every answer since the second race has the extra lens: Neovim shows one it got after it raced.
+  vim.wait(1000, function() return held(buf) == #LENSES + 1 end, 20)
+  check('lenses asked for again: Neovim shows its latest answer', held(buf) == #LENSES + 1, held(buf))
+  local own_cancelled = vim.tbl_filter(function(id) return state.cancelled_ids[id] end, own_ids)
+  check("lenses asked for again: none of the keys' requests is cancelled", #own_ids == 2 and #own_cancelled == 0,
+    vim.inspect({ own_ids, state.cancelled_ids }))
+  -- On 0.13 each race's second refresh cancels at least the first one's request, more when a
+  -- refresh of the race before is still out. 0.11 and 0.12 cancel no lens request.
+  local cancelled = state.cancelled - was_cancelled
+  check('lenses asked for again: 0.13 still cancels its own stale requests',
+    vim.fn.has('nvim-0.13') == 1 and cancelled >= 2 or vim.fn.has('nvim-0.13') == 0 and cancelled == 0, cancelled)
+
+  -- The keys' own document, not the buffer's name now.
+  local other_uri = vim.uri_from_fname(root .. '/Renamed.java')
+  local lens_answer
+  client.request_lenses(vim.lsp.get_client_by_id(state.id), buf, function(_, result) lens_answer = result end,
+    { textDocument = { uri = other_uri } })
+  vim.wait(1000, function() return lens_answer ~= nil end, 20)
+  check('request_lenses asks about the document it is given', state.last_lens_uri == other_uri, state.last_lens_uri)
+
+  client.request_lenses = real_request_lenses
+  vim.notify, test_mod.run = real_notify, real_test_run
+  local c = vim.lsp.get_client_by_id(state.id)
+  if c then c:stop() end
+  vim.wait(2000, function() return vim.lsp.get_client_by_id(state.id) == nil end, 20)
+  vim.api.nvim_buf_delete(buf, { force = true })
+  package.loaded['dap'] = nil
+  package.loaded['intellij-lsp.run'] = saved_run
+end)()
+
+-- ---------------------------------------------------------------------------
 -- Diagnostics from one source (NVIMLSP-11)
 -- ---------------------------------------------------------------------------
 -- The server pushes to a client without `workspace/diagnostic/refresh` (Neovim 0.11) yet advertises

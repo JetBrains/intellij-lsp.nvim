@@ -453,11 +453,11 @@ function M.run_at_cursor(no_debug)
     end
 
     if not c:supports_method('textDocument/codeLens') then return run_class() end
-    c:request('textDocument/codeLens', params, function(lens_err, lenses)
+    require('intellij-lsp.client').request_lenses(c, bufnr, function(lens_err, lenses)
       local main = not lens_err and M._main_at(symbols, lenses, pos)
       if not main then return run_class() end
       launch(main.mainClass, uri, no_debug, { client = c, tool = main.tool })
-    end, bufnr)
+    end, params)
   end, bufnr)
 end
 

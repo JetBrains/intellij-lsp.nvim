@@ -862,7 +862,7 @@ function M.run_at_cursor(no_debug)
   local pos = vim.lsp.util.make_position_params(0, c.offset_encoding).position
   local row, col = pos.line, pos.character
   local params = { textDocument = vim.lsp.util.make_text_document_params(bufnr) }
-  c:request('textDocument/codeLens', params, function(lens_err, lenses)
+  require('intellij-lsp.client').request_lenses(c, bufnr, function(lens_err, lenses)
     if lens_err then
       vim.notify('IntelliJ LSP: could not list the tests in this file: ' .. tostring(lens_err.message),
         vim.log.levels.ERROR)
@@ -879,7 +879,7 @@ function M.run_at_cursor(no_debug)
         M.run(lens.command.arguments[1], { client = c })
       end)
     end, bufnr)
-  end, bufnr)
+  end, params)
 end
 
 --- Runs the last test run again, in the same mode.

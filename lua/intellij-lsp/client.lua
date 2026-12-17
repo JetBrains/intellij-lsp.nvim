@@ -446,6 +446,59 @@ end
 
 progress.on_ready(function(client_id) M.refresh_codelens(client_id) end)
 
+--- The lens requests `request_lenses` sent that have no answer yet, by client and request id.
+--- @type table<vim.lsp.Client, table<integer, true>>
+local own_lens_requests = setmetatable({}, { __mode = 'k' })
+
+--- Asks `client` for the lenses in `bufnr` for a command that acts on them, as `<leader>rr` and
+--- `<leader>rt` do, in a request Neovim 0.13 does not cancel.
+---
+--- Before 0.13's provider asks for a buffer's lenses, it cancels every pending `textDocument/codeLens`
+--- request of the client in that buffer, not only its own (`Provider:cancel_requests` in
+--- `runtime/lua/vim/lsp/codelens.lua`, since neovim/neovim#42589). It asks when a file is opened or
+--- changed, and on a `workspace/codeLens/refresh`. The server answers a cancelled request with
+--- RequestCancelled, and Neovim drops that answer without calling the handler. `<leader>rt` straight
+--- after `:edit!` did nothing at all, nor did either key pressed while the lenses were being asked
+--- for again. 0.11 and 0.12 cancel no lens request.
+---
+--- `keep_own_lens_requests` turns down a cancel of a request sent here, which the server then
+--- answers. The provider still cancels its own stale ones. `<leader>rl` runs a lens through
+--- `vim.lsp.codelens.run()`, which asks in a request of Neovim's own, and is not covered.
+---
+--- `params` are the caller's, so the lenses are for the document its other answers are for: a
+--- buffer renamed while `<leader>rr` waited for the symbols would otherwise get another file's.
+--- @param client vim.lsp.Client
+--- @param bufnr integer
+--- @param handler lsp.Handler
+--- @param params? lsp.CodeLensParams defaults to the buffer's document
+--- @return boolean sent false when the client has stopped, and `handler` is not called
+--- @return integer? id
+function M.request_lenses(client, bufnr, handler, params)
+  local own = own_lens_requests[client] or {}
+  own_lens_requests[client] = own
+  params = params or { textDocument = vim.lsp.util.make_text_document_params(bufnr) }
+  local sent, id, answered
+  sent, id = client:request('textDocument/codeLens', params, function(...)
+    answered = true
+    if id then own[id] = nil end
+    return handler(...)
+  end, bufnr)
+  -- An in-process server can answer before `request` returns.
+  if sent and id and not answered then own[id] = true end
+  return sent, id
+end
+
+--- Wraps `cancel_request` on one client instance so that it leaves the requests `request_lenses`
+--- sent to their answer. Same technique as `install_response_fixes`.
+--- @param client vim.lsp.Client
+function M.keep_own_lens_requests(client)
+  local orig_cancel = client.cancel_request
+  client.cancel_request = function(self, id, ...)
+    if (own_lens_requests[self] or {})[id] then return false end
+    return orig_cancel(self, id, ...)
+  end
+end
+
 --- Folds driven by the server's `textDocument/foldingRange`.
 ---
 --- `vim.lsp.foldexpr` ships with Neovim but nothing installs it; 'foldexpr' has to be set per window.
@@ -1359,6 +1412,9 @@ function M.config(root_dir, cfg, consent)
       -- codicon markup, which Neovim renders literally. Stripped in the response rather than at
       -- display time, because `vim.lsp.codelens` owns the rendering and offers no hook into it.
       M.install_response_fixes(client)
+      -- Neovim 0.13 cancels every pending lens request when it asks for the lenses, and
+      -- `<leader>rr` and `<leader>rt` send their own.
+      M.keep_own_lens_requests(client)
       -- After a restart, Neovim 0.11 still waits for this client's completion (NVIMLSP-19).
       M.answer_completion_when_stopped(client)
       -- ...and gets no menu of everything in scope after a space or `=` (NVIMLSP-40).

@@ -186,11 +186,17 @@ local function panel_text()
   output._flush()
   return table.concat(vim.api.nvim_buf_get_lines(output.buf(), 0, -1, false), '\n')
 end
+--- The server's lenses for a file just opened, asked for the way `<leader>rr` and `<leader>rt` ask.
+--- A plain request lost the race on 0.13: Neovim asks for the new buffer's lenses itself and first
+--- cancels every pending lens request there, and `request_sync` then waited out its timeout.
 local function lenses(path)
   vim.cmd('edit ' .. path)
   local buf = vim.api.nvim_get_current_buf()
-  local r = client:request_sync('textDocument/codeLens', { textDocument = { uri = vim.uri_from_bufnr(buf) } }, 120000, buf)
-  return r and r.result or {}, buf
+  local answer
+  local sent = client_mod.request_lenses(client, buf, function(err, result) answer = { err = err, result = result } end)
+  if not sent then return {}, buf end
+  vim.wait(120000, function() return answer ~= nil end, 50)
+  return answer and not answer.err and answer.result or {}, buf
 end
 local function find_lens(list, command, pred)
   for _, l in ipairs(list) do
