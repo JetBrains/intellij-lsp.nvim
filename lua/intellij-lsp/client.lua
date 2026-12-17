@@ -590,7 +590,7 @@ end
 --- `for` is typed. 0.12 leaves an incomplete reply in the server's order.
 ---
 --- Each key typed with the menu open now costs a request, as it already did while the server cut
---- the list at 25 items.
+--- the list at 25 items. A key that ends the word costs none (`answer_completion_off_word`).
 --- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
 function M.ask_again_while_typing(result)
   if type(result) == 'table' and type(result.items) == 'table' then result.isIncomplete = true end
@@ -622,17 +622,84 @@ function M.menu_columns(item)
   return columns
 end
 
+--- Whether completion asked for after `before`, a line up to the cursor, has something to complete:
+--- `before` ends in a word, by the `\k` test Neovim uses to find the word it filters the menu by, or
+--- in one of the server's trigger characters. After a space, `=` or `(` the server answers with
+--- every name in scope, which nobody typed anything to ask for.
+--- @param client vim.lsp.Client
+--- @param before string
+--- @return boolean
+local function completes_after(client, before)
+  if vim.fn.match(before, [[\k$]]) >= 0 then return true end
+  local triggers = vim.tbl_get(client.server_capabilities or {}, 'completionProvider', 'triggerCharacters')
+  for _, char in ipairs(triggers or {}) do
+    if char ~= '' and vim.endswith(before, char) then return true end
+  end
+  return false
+end
+
+--- The current line up to the cursor.
+--- @return string
+local function before_cursor()
+  return vim.api.nvim_get_current_line():sub(1, vim.api.nvim_win_get_cursor(0)[2])
+end
+
+--- Empties a completion reply that lands once the word it was asked for is over (NVIMLSP-40): the
+--- buffer has changed since the request, and either the cursor now ends no word, or more than word
+--- characters were typed after the request's position.
+---
+--- A one-letter prefix can take the server a second or two. `val d` asked, `ate = ` was typed
+--- meanwhile, and the reply opened a menu of everything in scope (`DEFAULT_BUFFER_SIZE`, `Char`,
+--- `main`) after `val date = `. 0.11 filters a reply by the text as it was asked for, 0.12 and 0.13
+--- by the word at the cursor as the reply lands, which after a space is none. Backspacing over the
+--- word, or replacing its last letter with a space, left the cursor no further on, and did the same.
+---
+--- More letters typed after the request still get the reply, which Neovim filters, as
+--- `setup_word_triggers` relies on. So does a reply to a request for any position, by hand or from
+--- another plugin, when nothing was typed since: the document version the request was made at is
+--- still the buffer's.
+---
+--- The emptied list is complete, so that 0.13 does not ask again on each following key.
+--- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
+--- @param client_id integer
+--- @param ctx lsp.HandlerContext|nil
+--- @return boolean? emptied
+function M.drop_reply_past_word(result, client_id, ctx)
+  if type(result) ~= 'table' or type(result.items or result) ~= 'table' then return end
+  local position = vim.tbl_get(ctx or {}, 'params', 'position')
+  if not position or ctx.bufnr ~= vim.api.nvim_get_current_buf() then return end
+  if ctx.version ~= nil and ctx.version == vim.lsp.util.buf_versions[ctx.bufnr] then return end
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  if row - 1 ~= position.line then return end
+  local client = vim.lsp.get_client_by_id(client_id)
+  if not client then return end
+  if completes_after(client, before_cursor()) then
+    local from = require('intellij-lsp.position').byte_col(ctx.bufnr, position, client.offset_encoding or 'utf-16')
+    if col <= from then return end
+    local typed = vim.api.nvim_get_current_line():sub(from + 1, col)
+    if vim.fn.match(typed, [[^\k*$]]) == 0 then return end
+  end
+  if result.items then
+    result.items, result.isIncomplete = {}, false
+  else
+    for i = #result, 1, -1 do result[i] = nil end
+  end
+  return true
+end
+
 --- Where each buffer's latest completion reply was asked for, and which client gave it: what
 --- `menu_behind` holds the cursor against.
 --- @type table<integer, { client_id: integer, position: lsp.Position }>
 local answered = {}
 
---- Every fix a completion result needs, in order: `rebase_as_is_indent` reads `range`.
+--- Every fix a completion result needs, in order: `rebase_as_is_indent` reads `range`, and an
+--- emptied reply needs none of them.
 --- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
 --- @param bufnr integer
 --- @param client_id integer
 --- @param ctx lsp.HandlerContext|nil
 function M.fix_completion(result, bufnr, client_id, ctx)
+  if client_id and M.drop_reply_past_word(result, client_id, ctx) then return end
   M.use_insert_ranges(result)
   M.rebase_as_is_indent(result, bufnr)
   M.ask_again_while_typing(result)
@@ -820,6 +887,44 @@ function M.answer_completion_when_stopped(client)
   end
 end
 
+--- Answers, with an empty and complete list and without asking the server, Neovim's own request to
+--- refresh an incomplete list when the cursor ends no word (NVIMLSP-40).
+---
+--- `ask_again_while_typing` marks every list incomplete, and Neovim 0.13 asks again for an
+--- incomplete list on every key typed after it, menu or not. 0.11 and 0.12 ask only on a key typed
+--- into an open menu, and a space or `=` closes the menu before Neovim sees the key. After
+--- `val date = ` or `for ` typed quickly, 0.13 asked again where no word was begun, and a menu of
+--- everything in scope (`DEFAULT_BUFFER_SIZE`, `Char`, `main`) opened. The complete answer also
+--- stops it asking on the following keys, which it does otherwise until <C-e>, an accepted item, or
+--- leaving Insert mode.
+---
+--- Only that request, the one with trigger kind TriggerForIncompleteCompletions. One from a mapping
+--- that calls `vim.lsp.completion.get()`, or from <C-x><C-o>, still goes out wherever the cursor is.
+---
+--- Answered counts as sent, with no id, since there is nothing to cancel: `request_sync` keeps an
+--- answer only from a request that reports itself sent.
+--- @param client vim.lsp.Client
+function M.answer_completion_off_word(client)
+  local orig_request = client.request
+  local refresh = vim.lsp.protocol.CompletionTriggerKind.TriggerForIncompleteCompletions
+  client.request = function(self, method, params, handler, bufnr, ...)
+    if method ~= 'textDocument/completion' or not handler
+      or vim.tbl_get(params or {}, 'context', 'triggerKind') ~= refresh then
+      return orig_request(self, method, params, handler, bufnr, ...)
+    end
+    local buf = (bufnr == nil or bufnr == 0) and vim.api.nvim_get_current_buf() or bufnr
+    local position = params.position
+    local line = vim.api.nvim_buf_get_lines(buf, position.line, position.line + 1, false)[1] or ''
+    local col = require('intellij-lsp.position').byte_col(buf, position, self.offset_encoding or 'utf-16')
+    if completes_after(self, line:sub(1, col)) then
+      return orig_request(self, method, params, handler, bufnr, ...)
+    end
+    handler(nil, { isIncomplete = false, items = {} },
+      { method = method, client_id = self.id, bufnr = buf, params = params })
+    return true
+  end
+end
+
 --- Makes the completion menu filter dotted candidates the way this server expects.
 ---
 --- Neovim derives the typed prefix with `\k*$`, and `.` is not in `iskeyword`, so on
@@ -881,6 +986,10 @@ end
 --- for `find`, and a bigger prefix only ever narrows an identifier list. If keystrokes arrived
 --- meanwhile, one fresh request follows once the reply is in, which asks again even when the menu
 --- is up, since every list counts as incomplete (`ask_again_while_typing`).
+---
+--- Neither the delay nor that fresh request asks once the word is over. A slow reply let ` = ` be
+--- typed after `val date`, and the request that followed it brought a menu of everything in scope
+--- (NVIMLSP-40).
 --- @param client vim.lsp.Client
 --- @param bufnr integer
 --- @param cfg table
@@ -897,6 +1006,7 @@ function M.setup_word_triggers(client, bufnr, cfg)
   local function request()
     retrigger = false
     if vim.api.nvim_get_current_buf() ~= bufnr or vim.fn.mode():sub(1, 1) ~= 'i' then return end
+    if not completes_after(client, before_cursor()) then return end
     if completion_in_flight(client, bufnr) then
       retrigger = true
       return
@@ -910,7 +1020,10 @@ function M.setup_word_triggers(client, bufnr, cfg)
     desc = 'IntelliJ: keep the completion menu fed while typing a word',
     callback = function()
       if vim.fn.pumvisible() ~= 0 then return end
-      if not vim.v.char:match('[%w_]') then return end
+      -- A word character by 'iskeyword', the test `completes_after` makes when the timer fires.
+      -- ASCII alone left `é` asking nothing, which 0.13, told the list after a space is complete,
+      -- no longer made up for.
+      if vim.fn.match(vim.v.char, [[\k]]) < 0 then return end
       -- A delay, not a debounce. Restarting the timer on every keystroke means anyone typing faster
       -- than `delay` sends nothing for the whole word and then waits the delay plus a full round
       -- trip; letting the first timer run sends one request with whatever prefix exists by then,
@@ -1248,6 +1361,8 @@ function M.config(root_dir, cfg, consent)
       M.install_response_fixes(client)
       -- After a restart, Neovim 0.11 still waits for this client's completion (NVIMLSP-19).
       M.answer_completion_when_stopped(client)
+      -- ...and gets no menu of everything in scope after a space or `=` (NVIMLSP-40).
+      M.answer_completion_off_word(client)
       -- Kotlin signature help is empty after an argument in a call with no `)` yet (NVIMLSP-18).
       require('intellij-lsp.editor').install_signature_retry(client)
       -- A parked (unlicensed) server refuses every feature request; keep that out of the editor.

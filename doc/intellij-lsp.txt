@@ -444,7 +444,8 @@ completeopt
     Default: unset.
 
 word_triggers
-    Also request completion while typing letters, digits and '_'.
+    Also request completion while typing a word: letters, digits, '_' and
+    the rest of 'iskeyword'.
     Default: true.
 
 completion_delay

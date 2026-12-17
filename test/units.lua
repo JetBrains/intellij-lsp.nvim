@@ -956,6 +956,7 @@ else
   client.setup_completeopt({})
   -- The response fixes a real client gets in `on_init`; this one is started bare.
   client.install_response_fixes(lsp_client)
+  client.answer_completion_off_word(lsp_client)
   vim.lsp.completion.enable(true, client_id, lsp_buf, { autotrigger = true })
 
   -- Baseline: the server's own trigger set means letters send nothing.
@@ -1027,7 +1028,102 @@ else
   check('one catch-up request after the stale reply, not one per letter',
     #requests == 2 and requests[2] == 'import java.uti', vim.inspect(requests))
   check('menu opens from the stale reply, before the catch-up answers', pum_on_stale_reply == 1, pum_on_stale_reply)
+
+  -- NVIMLSP-40: no request once the word is over. Asked after a space or `=`, the server answers
+  -- with everything in scope, and that menu opened after `val date = ` and `for ` typed quickly.
+  -- Here the catch-up request waited for a slow reply, which landed after ` = `. The default items
+  -- match no `f`, so no menu opens and only the word trigger asks.
+  local pum_after_word_end
+  _G._units_pump_after_word = function()
+    vim.wait(faux_latency + 200)
+    pum_after_word_end = vim.fn.pumvisible()
+    return ''
+  end
+  requests = {}
+  vim.api.nvim_feedkeys(vim.keycode(
+    'ccf<C-r>=v:lua._units_pump_short()<CR>o<C-r>=v:lua._units_pump_short()<CR>' ..
+    'o<C-r>=v:lua._units_pump_short()<CR> = <C-r>=v:lua._units_pump_after_word()<CR><Esc>'), 'tx', false)
+  check('no catch-up request once the word is over', vim.deep_equal(requests, { 'f' }), vim.inspect(requests))
   faux_latency = 0
+
+  -- Every list counts as incomplete, and 0.13 asks again for one on each key typed after it, a
+  -- space too. 0.11 and 0.12 close the menu before they see the space, and ask nothing either way.
+  -- The wait before the space is a <Cmd>, which leaves the menu open, where <C-r>= would close it.
+  faux_items = function() return { { label = 'foo' }, { label = 'format' } } end
+  requests = {}
+  vim.api.nvim_feedkeys(vim.keycode(
+    'ccfo<Cmd>lua _G._units_pump()<CR> <C-r>=v:lua._units_pump_after_word()<CR>' ..
+    '=<C-r>=v:lua._units_pump_after_word()<CR> <C-r>=v:lua._units_pump_after_word()<CR><Esc>'), 'tx', false)
+  check('the menu was open on the word', pum_after_word == 1, pum_after_word)
+  check('keys after the word ask nothing more', vim.deep_equal(requests, { 'fo' }), vim.inspect(requests))
+  check('no menu after the word', pum_after_word_end == 0, pum_after_word_end)
+
+  -- A slow reply to a request made in the word lands after ` = `: 0.11 filtered it by the text as
+  -- asked for, 0.12 and 0.13 by the empty word at the cursor, and each opened the menu there.
+  faux_latency = 150
+  requests = {}
+  vim.api.nvim_feedkeys(vim.keycode(
+    'ccfo<C-r>=v:lua._units_pump_short()<CR> = <C-r>=v:lua._units_pump_after_word()<CR><Esc>'), 'tx', false)
+  check('a reply that lands after the word opens no menu',
+    vim.deep_equal(requests, { 'fo' }) and pum_after_word_end == 0, vim.inspect({ requests, pum_after_word_end }))
+  -- The same where the cursor goes no further: backspaced over the word, or its last letter replaced
+  -- by a space.
+  requests = {}
+  vim.api.nvim_feedkeys(vim.keycode(
+    'ccx fo<C-r>=v:lua._units_pump_short()<CR><BS><BS><C-r>=v:lua._units_pump_after_word()<CR><Esc>'), 'tx', false)
+  check('a reply that lands after backspacing over the word opens no menu',
+    vim.deep_equal(requests, { 'x fo' }) and pum_after_word_end == 0, vim.inspect({ requests, pum_after_word_end }))
+  requests = {}
+  vim.api.nvim_feedkeys(vim.keycode(
+    'ccfo<C-r>=v:lua._units_pump_short()<CR><BS> <C-r>=v:lua._units_pump_after_word()<CR><Esc>'), 'tx', false)
+  check('a reply that lands after the last letter became a space opens no menu',
+    vim.deep_equal(requests, { 'fo' }) and pum_after_word_end == 0, vim.inspect({ requests, pum_after_word_end }))
+  -- Letters typed meanwhile are still the word, and the reply still opens the menu: see 'menu opens
+  -- from the stale reply' above.
+  faux_latency = 0
+
+  -- With nothing typed since, a reply keeps its items wherever it was asked for, as a request from
+  -- another plugin may be, here for `foo` with the cursor at the end of the line.
+  vim.api.nvim_buf_set_lines(lsp_buf, 0, -1, false, { 'foo + bar' })
+  vim.api.nvim_win_set_cursor(0, { 1, 8 })
+  local elsewhere = { items = { { label = 'a' }, { label = 'b' } } }
+  client.drop_reply_past_word(elsewhere, client_id, { bufnr = lsp_buf, params = { position = { line = 0, character = 3 } },
+    version = vim.lsp.util.buf_versions[lsp_buf] })
+  check('a reply for another position, with nothing typed since, keeps its items', #elsewhere.items == 2,
+    vim.inspect(elsewhere))
+
+  -- Told after the space that the list is complete, 0.13 stops asking on each key, and the word
+  -- trigger has to start the next word, whatever its first letter.
+  requests = {}
+  vim.api.nvim_feedkeys(vim.keycode(
+    'ccfo<Cmd>lua _G._units_pump()<CR> <C-r>=v:lua._units_pump_after_word()<CR>' ..
+    'é<C-r>=v:lua._units_pump_after_word()<CR><Esc>'), 'tx', false)
+  check('a word that starts with é asks for completion', vim.deep_equal(requests, { 'fo', 'fo é' }), vim.inspect(requests))
+
+  -- The answer counts as sent, or `request_sync` throws it away.
+  vim.api.nvim_buf_set_lines(lsp_buf, 0, -1, false, { 'foo ' })
+  requests = {}
+  local refreshed = lsp_client:request_sync('textDocument/completion', {
+    textDocument = { uri = vim.uri_from_bufnr(lsp_buf) }, position = { line = 0, character = 4 },
+    context = { triggerKind = vim.lsp.protocol.CompletionTriggerKind.TriggerForIncompleteCompletions },
+  }, 1000, lsp_buf)
+  local refreshed_result = refreshed and refreshed.result
+  check('a refresh after a space is answered, empty and complete, without the server',
+    #requests == 0 and refreshed_result and refreshed_result.isIncomplete == false and #refreshed_result.items == 0,
+    vim.inspect({ refreshed, requests }))
+
+  -- A request made by hand still goes out after a space.
+  _G._units_ask = function()
+    vim.lsp.completion.get()
+    vim.wait(200)
+    pum_after_word_end = vim.fn.pumvisible()
+    return ''
+  end
+  requests = {}
+  vim.api.nvim_feedkeys(vim.keycode('ccfoo <C-r>=v:lua._units_ask()<CR><Esc>'), 'tx', false)
+  check('asking by hand after a space still asks, once', vim.deep_equal(requests, { 'foo ' }), vim.inspect(requests))
+  check('and opens the menu', pum_after_word_end == 1, pum_after_word_end)
+  faux_items = nil
 
   -- NVIMLSP-16: a complete list is asked for again too. Neovim filtered it as you typed and ranked
   -- what was left by its own fuzzy score, so the menu for `StringBu` was the reply for `StringB`

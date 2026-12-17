@@ -322,6 +322,37 @@ check('menu: Enter after Kotlin `LocalDate.no` still inserts now(',
   and lines[3] == '}', vim.inspect(lines))
 rpc('nvim_input', '<Esc>')
 vim.wait(500)
+
+-- NVIMLSP-40: typed quickly, a request made in the word was answered, or asked again, once the
+-- space was in, and a menu of everything in scope (`DEFAULT_BUFFER_SIZE`, `Char`, `main`) opened.
+-- Watched for the whole wait, as a slow reply can open it late, and only counted when the typing
+-- asked for completion at all.
+lua([[
+  _G._nvimlsp40_asked = 0
+  vim.api.nvim_create_autocmd('LspRequest', { callback = function(ev)
+    local r = ev.data.request
+    if r.method == 'textDocument/completion' and r.type == 'pending' then _G._nvimlsp40_asked = _G._nvimlsp40_asked + 1 end
+  end })
+]])
+for _, text in ipairs({ 'val date = ', 'for ' }) do
+  lua('vim.cmd("edit!")')
+  vim.wait(1000)
+  lua('vim.api.nvim_win_set_cursor(0, { 6, 0 })')
+  rpc('nvim_input', 'o')
+  vim.wait(200)
+  lua('_G._nvimlsp40_asked = 0')
+  for c in text:gmatch('.') do
+    rpc('nvim_input', c == ' ' and '<Space>' or c)
+    vim.wait(60)
+  end
+  local menu = vim.wait(4000, function() return lua('return vim.fn.pumvisible()') == 1 end, 20)
+  local after = lua('return { _G._nvimlsp40_asked, vim.api.nvim_get_current_line() }')
+  check(('`%s` typed quickly asks for completion'):format(text), after[1] > 0 and after[2] == '    ' .. text,
+    vim.inspect(after))
+  check(('no menu after `%s` typed quickly'):format(text), not menu, lua('return vim.fn.complete_info({ "items" }).items[1]'))
+  rpc('nvim_input', '<Esc>')
+  vim.wait(500)
+end
 lua('vim.cmd("edit!")')
 lua('vim.cmd.buffer(vim.fn.bufnr(...))', PROJECT .. '/src/main/java/smoke/MinRepro.java')
 vim.wait(500)
