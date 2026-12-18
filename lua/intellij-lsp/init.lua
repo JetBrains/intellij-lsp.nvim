@@ -27,6 +27,13 @@ local M = {}
 ---| "anonymous"
 ---| "none"
 
+---@alias IntellijLspBuildTool
+---| "maven"
+---| "gradle"
+---| "bazel"
+---| "jps"
+---| ""
+
 --- @class IntellijLspConfig
 --- @field server_path string|nil   path to `bin/intellij-server`; unset downloads the published
 ---                                 bundle for this platform
@@ -44,7 +51,8 @@ local M = {}
 ---                                 screen ever shows
 --- @field license_hint boolean|nil while the server has no license, a note at the end of the
 ---                                 first line of its buffers says so (default true)
---- @field build_tool string|nil    force an importer: "maven"|"gradle"|"bazel"|"jps"; "" skips import
+--- @field build_tool IntellijLspBuildTool|nil
+---                                 force an importer: "maven"|"gradle"|"bazel"|"jps"; "" skips import
 --- @field default_sdk string|nil   JDK home used to analyze code (not to run the server)
 --- @field projects table[]|nil     explicitly configured projects
 --- @field disable_rocksdb_wal boolean|nil
