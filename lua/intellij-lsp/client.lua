@@ -885,6 +885,47 @@ function M.dedupe_call_ranges(result)
   end
 end
 
+--- Clamps semantic token lengths that run past the end of their line.
+---
+--- For a multi-line type reference (such as a generic with a type-use annotation across lines,
+--- `JsonNullable<\n  @Pattern(...) String\n>`), the server splits the highlight into one token per
+--- line and uses `0x1fffffff` (536,870,911) as the end column on each intermediate line, yielding
+--- `length = 0x1fffffff - start_char`. Neovim's `vim.lsp.semantic_tokens` interprets any length
+--- past the line's end as a multi-line token and loops `while new_end_char > 0` past EOF without
+--- yielding — hundreds of millions of iterations per token, freezing the editor at 100% CPU.
+---
+--- Clamping each overflowing token to the remainder of its line preserves the server's per-line
+--- highlighting while keeping Neovim out of the past-EOF loop.
+--- @param result lsp.SemanticTokens|nil
+--- @param bufnr integer|nil
+--- @param client_id integer|nil
+function M.clamp_semantic_tokens(result, bufnr, client_id)
+  if type(result) ~= 'table' or type(result.data) ~= 'table' then return end
+  if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) or not vim.api.nvim_buf_is_loaded(bufnr) then
+    return
+  end
+  local client = client_id and vim.lsp.get_client_by_id(client_id) or nil
+  local encoding = (client and client.offset_encoding) or 'utf-16'
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local data = result.data
+  local line, start_char = 0, 0
+  for i = 1, #data, 5 do
+    local delta_line = data[i]
+    local delta_start = data[i + 1]
+    local len = data[i + 2]
+    if not (delta_line and delta_start and len) then break end
+    line = line + delta_line
+    start_char = delta_line == 0 and (start_char + delta_start) or delta_start
+    local buf_line = lines[line + 1] or ''
+    if start_char + len > #buf_line then
+      local line_len = vim.str_utfindex(buf_line, encoding)
+      if start_char + len > line_len then
+        data[i + 2] = math.max(0, line_len - start_char)
+      end
+    end
+  end
+end
+
 --- Responses rewritten before Neovim sees them, by method.
 local RESPONSE_FIXES = {
   ['textDocument/completion'] = M.fix_completion,
@@ -893,6 +934,8 @@ local RESPONSE_FIXES = {
   ['textDocument/hover'] = M.fix_hover,
   ['callHierarchy/incomingCalls'] = M.dedupe_call_ranges,
   ['callHierarchy/outgoingCalls'] = M.dedupe_call_ranges,
+  ['textDocument/semanticTokens/full'] = M.clamp_semantic_tokens,
+  ['textDocument/semanticTokens/range'] = M.clamp_semantic_tokens,
 }
 
 --- Wraps `request` on one client instance so the responses in `RESPONSE_FIXES` are rewritten before
