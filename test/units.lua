@@ -4123,6 +4123,11 @@ local licensing = require('intellij-lsp.licensing')
 
 -- The capability that turns on the state pushes, and the one the sign-in page relies on.
 check('experimental.licensingUi = true', caps.experimental and caps.experimental.licensingUi == true, vim.inspect(caps.experimental))
+-- Servers from 271.3588.0 on read the extensions from these and ignore `intellijExtensions`.
+for _, name in ipairs({ 'actionChooser', 'copyToClipboard', 'runEditorCommand', 'conflictView' }) do
+  check('experimental.' .. name .. ' = true', caps.experimental and caps.experimental[name] == true, vim.inspect(caps.experimental))
+end
+check('experimental.editOptions not announced', caps.experimental and caps.experimental.editOptions == nil, vim.inspect(caps.experimental))
 check('window.showDocument.support = true', vim.tbl_get(caps, 'window', 'showDocument', 'support') == true,
   vim.inspect(caps.window.showDocument))
 check('client config handles the state push',
