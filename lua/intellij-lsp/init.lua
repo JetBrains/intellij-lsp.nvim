@@ -22,6 +22,11 @@ local M = {}
 ---| "middle_east"
 ---| "oceania"
 
+---@alias IntellijLspDataSharing
+---| "full"
+---| "anonymous"
+---| "none"
+
 --- @class IntellijLspConfig
 --- @field server_path string|nil   path to `bin/intellij-server`; unset downloads the published
 ---                                 bundle for this platform
@@ -33,7 +38,8 @@ local M = {}
 ---                                 "africa"|"americas"|"apac"|"china"|"europe"|"middle_east"|
 ---                                 "oceania", for product terms and data processing; unset asks
 ---                                 on first start
---- @field data_sharing string|nil  usage statistics and error reports: "full"|"anonymous"|"none";
+--- @field data_sharing IntellijLspDataSharing|nil
+---                                 usage statistics and error reports: "full"|"anonymous"|"none";
 ---                                 unset asks on first start. With all three set no consent
 ---                                 screen ever shows
 --- @field license_hint boolean|nil while the server has no license, a note at the end of the
