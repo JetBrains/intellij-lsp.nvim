@@ -50,6 +50,8 @@ directory is what `:echo stdpath('config')` prints: `~/.config/nvim` on macOS an
 {
   'JetBrains/intellij-lsp.nvim',
   dependencies = { 'mfussenegger/nvim-dap' }, -- optional: run and debug
+  ---@module 'intellij-lsp'
+  ---@type IntellijLspConfig
   opts = {},
 }
 ```
