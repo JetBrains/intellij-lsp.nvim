@@ -118,6 +118,8 @@ local M = {}
 ---                                 lenses, `<leader>rt` / `<leader>dt` for the test at the cursor,
 ---                                 `<leader>rT` to rerun, results in the output panel and failures in
 ---                                 the quickfix list (default true); needs `run`, and nvim-dap
+--- @field debug boolean|nil        breakpoints, stepping, debug panel (default true); needs `run`,
+---                                 and nvim-dap
 
 --- @type IntellijLspConfig
 M.config = {}
