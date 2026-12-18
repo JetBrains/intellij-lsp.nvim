@@ -10,7 +10,7 @@
 
 local M = {}
 
-M.version = '271.2085.0'
+M.version = '271.4960.0'
 
 M.url_template =
   'https://download.jetbrains.com/language-server/intellij-server/{version}/intellij-server-{version}{arch_suffix}.{ext}'
@@ -24,24 +24,24 @@ M.arch_suffix = { aarch64 = '-aarch64', x86_64 = '' }
 --- The size of each archive in bytes, keyed by OS and then by architecture. Drives the progress
 --- percentage; a wrong value only skews the percentage, the checksum still guards the content.
 M.size = {
-  macos = { aarch64 = 385899733, x86_64 = 387873566 },
-  linux = { aarch64 = 394206359, x86_64 = 395255755 },
-  windows = { aarch64 = 368571128, x86_64 = 389022064 },
+  macos = { aarch64 = 393245603, x86_64 = 395199316 },
+  linux = { aarch64 = 401576421, x86_64 = 402597563 },
+  windows = { aarch64 = 375885544, x86_64 = 396388378 },
 }
 
 --- The SHA-256 of each archive, lowercase hex, keyed by OS and then by architecture.
 M.sha256 = {
   macos = {
-    aarch64 = '0b8022627f20cdbe52508afbd5dcb3a6e18afc170fb84d8f70d92ad87b815a78',
-    x86_64 = '860e9ab04b99640790112a96de7f7df024b28bf3d6b573e5102a1a627b8e4a8e',
+    aarch64 = 'e1607ebb9666c52dcde756b5678ee6e30c6a1c03b9fc2ad38dec7225d2fab6bc',
+    x86_64 = 'a75ae3db5d0ce4443c71cf6fcc7fa54ee0b20af17e052f6da19cb02cb11aa3df',
   },
   linux = {
-    aarch64 = 'ba6d0831043c197edede20518e3137974bc53838ef6601e71c23ff785070fc34',
-    x86_64 = 'fb4fbac78a5043ce568e8b93ec57a1c40c4ba8136db68139d8813d7de3a4f7e4',
+    aarch64 = '18d7661963b7c73c1d21373ddd76f753a8df9a7b7ac24b0b087c140afab0c50b',
+    x86_64 = '1560d35861071caaadbed172c6186f7c81c58c2abaf82c21b6e2e3da0ef21840',
   },
   windows = {
-    aarch64 = 'b8cab4d3e30849440fe4d318c352981012ffb9b3895b2ceda1f73e430407274f',
-    x86_64 = '9ab4ecd982a8abdfaa1fff1bcdd4246db2d071653168c78555a5869271ee3f9f',
+    aarch64 = '4d90dc575b3263e0fae0ef320fc8141c2ffd63b4cfcbc1471b763cffe4caaf83',
+    x86_64 = '523e3e17272df40b86313a232d40c115442c9cfd2f1a5d22fadbb3001f246a1b',
   },
 }
 
