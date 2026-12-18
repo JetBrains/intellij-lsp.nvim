@@ -6965,5 +6965,54 @@ got = ask({ line = 2, character = 16 }, { nil, LABEL })
 check('a nil answer is asked again too', #sent == 2 and got and got.result == LABEL)
 end)()
 
+-- Semantic tokens: clamp 0x1fffffff end-of-line sentinel lengths to the remainder of their line.
+;(function()
+local st_buf = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_lines(st_buf, 0, -1, false, {
+  '  private JsonNullable<',
+  '      @Pattern(regexp = "ä")',
+  '      > phone;',
+})
+local full_res = {
+  data = {
+    0, 2, 7, 15, 0,           -- `private` (in bounds)
+    0, 8, 536870901, 1, 0,    -- `JsonNullable<` with 0x1fffffff - 10 -> 13 (23 - 10)
+    1, 0, 536870911, 1, 0,    -- line 2 with UTF-16 len 28 (29 bytes) -> 28
+    1, 6, 1, 1, 0,            -- `>` (in bounds)
+    5, 0, 536870911, 1, 0,    -- stale line past EOF -> 0
+  },
+}
+local fake = {
+  id = 0,
+  handlers = {},
+  request = function(_, method, _, h, bufnr)
+    local reply = method == 'textDocument/semanticTokens/range'
+      and { data = { 0, 10, 536870901, 1, 0 } }
+      or full_res
+    h(nil, reply, { bufnr = bufnr })
+    return true, 1
+  end,
+}
+client.install_response_fixes(fake)
+
+local got_full, got_range
+fake:request('textDocument/semanticTokens/full', {}, function(_, r) got_full = r end, st_buf)
+fake:request('textDocument/semanticTokens/range', {}, function(_, r) got_range = r end, st_buf)
+
+check('semanticTokens/full keeps in-bounds token length', got_full.data[3] == 7, vim.inspect(got_full.data))
+check('semanticTokens/full clamps 0x1ffffff5 sentinel to rest of line', got_full.data[8] == 13, vim.inspect(got_full.data))
+check('semanticTokens/full clamps 0x1fffffff sentinel using UTF-16 length', got_full.data[13] == 28, vim.inspect(got_full.data))
+check('semanticTokens/full keeps following in-bounds token', got_full.data[18] == 1, vim.inspect(got_full.data))
+check('semanticTokens/full clamps past-EOF token to 0', got_full.data[23] == 0, vim.inspect(got_full.data))
+check('semanticTokens/range clamps sentinel length too', got_range.data[3] == 13, vim.inspect(got_range.data))
+
+client.clamp_semantic_tokens(nil, st_buf)
+client.clamp_semantic_tokens(vim.NIL, st_buf)
+client.clamp_semantic_tokens({ data = vim.NIL }, st_buf)
+client.clamp_semantic_tokens({ data = { 0, 0, 536870911, 1, 0 } }, 999999)
+check('semanticTokens nil, vim.NIL and invalid bufnr pass through', true)
+vim.api.nvim_buf_delete(st_buf, { force = true })
+end)()
+
 print(failures == 0 and '\nALL UNIT CHECKS PASSED' or ('\n' .. failures .. ' UNIT CHECK(S) FAILED'))
 vim.cmd(failures == 0 and 'qa!' or 'cq!')
