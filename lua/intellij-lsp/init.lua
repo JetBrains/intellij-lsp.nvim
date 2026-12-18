@@ -13,6 +13,15 @@ local status = require('intellij-lsp.status')
 
 local M = {}
 
+---@alias IntellijLspRegion
+---| "africa"
+---| "americas"
+---| "apac"
+---| "china"
+---| "europe"
+---| "middle_east"
+---| "oceania"
+
 --- @class IntellijLspConfig
 --- @field server_path string|nil   path to `bin/intellij-server`; unset downloads the published
 ---                                 bundle for this platform
@@ -20,7 +29,8 @@ local M = {}
 ---                                 download the bundle for this platform when server_path is
 ---                                 unset (default true); false makes server_path required
 --- @field accept_eula boolean|nil  accept the bundle's EULA.txt; unset asks on first start
---- @field region string|nil        "africa"|"americas"|"apac"|"china"|"europe"|"middle_east"|
+--- @field region IntellijLspRegion|nil
+---                                 "africa"|"americas"|"apac"|"china"|"europe"|"middle_east"|
 ---                                 "oceania", for product terms and data processing; unset asks
 ---                                 on first start
 --- @field data_sharing string|nil  usage statistics and error reports: "full"|"anonymous"|"none";
