@@ -147,6 +147,7 @@ require('intellij-lsp').setup({
   folding = true,                 -- fold with the server's folding ranges
   document_highlight = true,      -- highlight the identifier under the cursor after 'updatetime'
   signature_help = true,          -- parameter popup when typing ( or , inside a call
+  on_attach = nil,                -- function(client, bufnr), run after the plugin's own setup of each buffer
   keymaps = true,                 -- <leader> maps for hierarchy, symbols, run and debug; { prefix = '<localleader>' } moves them, false drops them
   format_on_save = false,         -- run IntelliJ's formatter on every write (:IntellijLspFormat by hand)
   file_templates = true,          -- offer IntelliJ file templates for a new, empty .java/.kt file

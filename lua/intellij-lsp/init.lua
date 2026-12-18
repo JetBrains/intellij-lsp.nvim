@@ -69,6 +69,10 @@ local M = {}
 --- @field signature_help boolean|nil
 ---                                 open the parameter popup when typing `(` or `,` inside a call
 ---                                 (default true); <C-S> in insert mode still works either way
+--- @field on_attach fun(client: vim.lsp.Client, bufnr: integer)|nil
+---                                 called for every buffer the server attaches to, after the
+---                                 plugin's own setup of that buffer (completion, keymaps, ...); for
+---                                 the shared `on_attach` you give your other servers
 --- @field keymaps boolean|{ prefix: string }|nil
 ---                                 install the buffer-local maps for type and call hierarchy,
 ---                                 workspace symbols, running and debugging (default true, under
@@ -818,6 +822,11 @@ function M.setup(opts)
   if keymap_problem then
     table.insert(problems, keymap_problem)
     M.config.keymaps = true
+  end
+  -- Anything but a function would be skipped silently on every attach; say so once instead.
+  if M.config.on_attach ~= nil and type(M.config.on_attach) ~= 'function' then
+    table.insert(problems, ('on_attach: expected a function, got %s'):format(vim.inspect(M.config.on_attach)))
+    M.config.on_attach = nil
   end
   if #problems > 0 then
     vim.notify('IntelliJ LSP: ignoring invalid options:\n  ' .. table.concat(problems, '\n  '),

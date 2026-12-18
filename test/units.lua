@@ -6970,5 +6970,43 @@ got = ask({ line = 2, character = 16 }, { nil, LABEL })
 check('a nil answer is asked again too', #sent == 2 and got and got.result == LABEL)
 end)()
 
+-- ---------------------------------------------------------------------------
+-- setup({ on_attach = ... }): anything but a function is reported once and dropped (NVIMLSP-36)
+-- ---------------------------------------------------------------------------
+;(function()
+local init = require('intellij-lsp')
+local orig_config, orig_notify = init.config, vim.notify
+local notified = {}
+vim.notify = function(msg, level) table.insert(notified, { msg = msg, level = level }) end
+local function setup_with(on_attach)
+  notified = {}
+  -- No server, no download, no theme, no git: setup() validates, then stops at the missing server_path.
+  init.setup({ on_attach = on_attach, server_download = false, colorscheme = false, git = false })
+end
+local function invalid_report()
+  for _, n in ipairs(notified) do
+    if n.msg:find('ignoring invalid options', 1, true) then return n end
+  end
+end
+
+setup_with('not a function')
+local report = invalid_report()
+check('setup: a non-function on_attach is reported',
+  report ~= nil and report.level == vim.log.levels.ERROR
+    and report.msg:find('on_attach: expected a function, got "not a function"', 1, true) ~= nil,
+  vim.inspect(notified))
+check('setup: a non-function on_attach is dropped', init.config.on_attach == nil, vim.inspect(init.config.on_attach))
+
+local fn = function() end
+setup_with(fn)
+check('setup: a function on_attach is kept', init.config.on_attach == fn)
+check('setup: a function on_attach is not reported', invalid_report() == nil, vim.inspect(notified))
+
+setup_with(nil)
+check('setup: no on_attach is not reported', invalid_report() == nil, vim.inspect(notified))
+
+vim.notify, init.config = orig_notify, orig_config
+end)()
+
 print(failures == 0 and '\nALL UNIT CHECKS PASSED' or ('\n' .. failures .. ' UNIT CHECK(S) FAILED'))
 vim.cmd(failures == 0 and 'qa!' or 'cq!')

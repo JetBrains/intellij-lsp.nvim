@@ -1241,6 +1241,24 @@ local function mem_available_mib()
   return M._mem_available_mib(text)
 end
 
+--- Runs the user's `on_attach` from setup(), last in ours.
+---
+--- The client is started with `vim.lsp.start` and our own `on_attach`, so a shared `on_attach` the user
+--- hands every other server (nvim-lspconfig, nvim-metals, ...) would never run for this one; this is
+--- where it gets in, the way nvim-metals, rustaceanvim and flutter-tools take theirs. Last, so it sees
+--- the buffer fully set up and can change any of our buffer-local maps. Inside `pcall`, so an error in
+--- user code is reported instead of escaping from `on_attach`.
+--- @param cfg table the plugin config
+--- @param client vim.lsp.Client
+--- @param bufnr integer
+function M.run_user_on_attach(cfg, client, bufnr)
+  if type(cfg.on_attach) ~= 'function' then return end
+  local ok, err = pcall(cfg.on_attach, client, bufnr)
+  if not ok then
+    vim.notify('IntelliJ LSP: error in your on_attach: ' .. tostring(err), vim.log.levels.ERROR)
+  end
+end
+
 --- Stops a client whose `initialize` failed and says why.
 ---
 --- Neovim itself cannot report this. Its `initialize` callback asserts on the error, but the
@@ -1526,6 +1544,8 @@ function M.config(root_dir, cfg, consent)
           require('intellij-lsp.debug').set_keymaps(bufnr, prefix)
         end
       end
+
+      M.run_user_on_attach(cfg, client, bufnr)
     end,
 
     on_exit = function(code, signal, client_id)
