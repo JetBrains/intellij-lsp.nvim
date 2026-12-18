@@ -13,6 +13,27 @@ local status = require('intellij-lsp.status')
 
 local M = {}
 
+---@alias IntellijLspRegion
+---| "africa"
+---| "americas"
+---| "apac"
+---| "china"
+---| "europe"
+---| "middle_east"
+---| "oceania"
+
+---@alias IntellijLspDataSharing
+---| "full"
+---| "anonymous"
+---| "none"
+
+---@alias IntellijLspBuildTool
+---| "maven"
+---| "gradle"
+---| "bazel"
+---| "jps"
+---| ""
+
 --- @class IntellijLspConfig
 --- @field server_path string|nil   path to `bin/intellij-server`; unset downloads the published
 ---                                 bundle for this platform
@@ -20,15 +41,18 @@ local M = {}
 ---                                 download the bundle for this platform when server_path is
 ---                                 unset (default true); false makes server_path required
 --- @field accept_eula boolean|nil  accept the bundle's EULA.txt; unset asks on first start
---- @field region string|nil        "africa"|"americas"|"apac"|"china"|"europe"|"middle_east"|
+--- @field region IntellijLspRegion|nil
+---                                 "africa"|"americas"|"apac"|"china"|"europe"|"middle_east"|
 ---                                 "oceania", for product terms and data processing; unset asks
 ---                                 on first start
---- @field data_sharing string|nil  usage statistics and error reports: "full"|"anonymous"|"none";
+--- @field data_sharing IntellijLspDataSharing|nil
+---                                 usage statistics and error reports: "full"|"anonymous"|"none";
 ---                                 unset asks on first start. With all three set no consent
 ---                                 screen ever shows
 --- @field license_hint boolean|nil while the server has no license, a note at the end of the
 ---                                 first line of its buffers says so (default true)
---- @field build_tool string|nil    force an importer: "maven"|"gradle"|"bazel"|"jps"; "" skips import
+--- @field build_tool IntellijLspBuildTool|nil
+---                                 force an importer: "maven"|"gradle"|"bazel"|"jps"; "" skips import
 --- @field default_sdk string|nil   JDK home used to analyze code (not to run the server)
 --- @field projects table[]|nil     explicitly configured projects
 --- @field disable_rocksdb_wal boolean|nil
@@ -122,6 +146,8 @@ local M = {}
 ---                                 lenses, `<leader>rt` / `<leader>dt` for the test at the cursor,
 ---                                 `<leader>rT` to rerun, results in the output panel and failures in
 ---                                 the quickfix list (default true); needs `run`, and nvim-dap
+--- @field debug boolean|nil        breakpoints, stepping, debug panel (default true); needs `run`,
+---                                 and nvim-dap
 
 --- @type IntellijLspConfig
 M.config = {}
