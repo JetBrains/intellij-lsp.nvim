@@ -58,8 +58,12 @@ local M = {}
 --- @field disable_rocksdb_wal boolean|nil
 --- @field jvm_args string[]|nil    extra JVM options for the server process
 --- @field filetypes string[]|nil   defaults to { 'java', 'kotlin' }
+--- @field completion boolean|nil   set up Neovim's built-in completion menu for the server, for
+---                                 when you run no completion plugin (default false); off, the
+---                                 plugin leaves completion to your setup (nvim-cmp, blink.cmp,
+---                                 <C-x><C-o>). The five options below apply only when it is on
 --- @field autotrigger boolean|nil  open the completion menu on '.' (default true); set false to
----                                 require <C-x><C-o>, e.g. when using your own completion plugin
+---                                 require <C-x><C-o>
 --- @field completeopt string[]|string|boolean|nil
 ---                                 by default 'menuone' and 'fuzzy' are added to 'completeopt', so
 ---                                 that dotted candidates ("java.util" while typing
@@ -95,7 +99,7 @@ local M = {}
 ---                                 (default true); <C-S> in insert mode still works either way
 --- @field on_attach fun(client: vim.lsp.Client, bufnr: integer)|nil
 ---                                 called for every buffer the server attaches to, after the
----                                 plugin's own setup of that buffer (completion, keymaps, ...); for
+---                                 plugin's own setup of that buffer (keymaps, hints, ...); for
 ---                                 the shared `on_attach` you give your other servers
 --- @field keymaps boolean|{ prefix: string }|nil
 ---                                 install the buffer-local maps for type and call hierarchy,
@@ -822,6 +826,7 @@ function M.setup(opts)
     projects = {},
     disable_rocksdb_wal = false,
     filetypes = client.FILETYPES,
+    completion = false,
     autotrigger = true,
     references = true,
     inlay_hints = true,

@@ -77,7 +77,7 @@ vim.opt.runtimepath:prepend(%q)
 vim.cmd('filetype plugin indent on')
 require('intellij-lsp').setup({
   server_path = vim.env.IJLS_SERVER, accept_eula = true, region = 'europe', data_sharing = 'none',
-  build_tool = 'maven',
+  build_tool = 'maven', completion = true,
 })
 ]]):format(PLUGIN), '\n'), child_init)
 

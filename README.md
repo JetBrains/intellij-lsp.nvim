@@ -139,7 +139,9 @@ require('intellij-lsp').setup({
   default_sdk = nil,              -- JDK home used to analyze your code (not to run the server)
   projects = {},                  -- explicitly configured projects when auto-detection is not enough
 
-  -- Completion --------------------------------------------------------------
+  -- Completion (see "Completion" below) -------------------------------------
+  completion = false,             -- set up Neovim's built-in completion; leave false with nvim-cmp, blink.cmp, ...
+  -- The rest of this section applies only with completion = true.
   autotrigger = true,             -- open the completion menu on "."
   completeopt = nil,              -- add menuone,fuzzy,noinsert to 'completeopt'; false keeps yours
   word_triggers = true,           -- also request completion while typing identifiers
@@ -176,6 +178,19 @@ require('intellij-lsp').setup({
 
 Then `:checkhealth intellij-lsp`.
 
+### Completion
+
+The plugin leaves completion to you by default, so it does not get in the way of the engine you
+already use:
+
+- **nvim-cmp, blink.cmp or any other completion plugin:** nothing to do. It talks to the server like
+  any other LSP server.
+- **No completion plugin:** set `completion = true`. The plugin then sets up Neovim's built-in
+  completion for this server: the menu opens while you type a name as well as after `.`, keeps the
+  server's ranking, and `<CR>` accepts the selected item. It adds `menuone`, `fuzzy` and `noinsert`
+  to `'completeopt'` (`completeopt = false` keeps yours).
+- **Neither:** `<C-x><C-o>` asks the server by hand, since Neovim points `'omnifunc'` at the LSP.
+
 ## Shortcuts
 
 All mappings are buffer-local: the editor mappings exist only in buffers this server serves, the
@@ -211,7 +226,7 @@ line. Failed tests also go to the quickfix list (`:copen`), each on the line tha
 | Key | Action |
 |---|---|
 | `CTRL-]` | go to definition, into libraries and the JDK too (`CTRL-T` jumps back) |
-| `<CR>` (insert mode) | accept the selected completion; opens a line when no menu is visible |
+| `<CR>` (insert mode) | with `completion = true`: accept the selected completion; opens a line when no menu is visible |
 | `grr` | browse references with a live preview |
 | `<leader>ts` / `<leader>tu` | type hierarchy: subtypes / supertypes of the class at the cursor |
 | `<leader>ci` / `<leader>co` | call hierarchy: incoming / outgoing calls of the method at the cursor |

@@ -918,7 +918,7 @@ if not (lsp_client and lsp_client.initialized) then
 else
   client.setup_completeopt({})
   -- The response fixes a real client gets in `on_init`; this one is started bare.
-  client.install_response_fixes(lsp_client)
+  client.install_response_fixes(lsp_client, { completion = true })
   client.answer_completion_off_word(lsp_client)
   vim.lsp.completion.enable(true, client_id, lsp_buf, { autotrigger = true })
 
@@ -1185,7 +1185,7 @@ do
   vim.api.nvim_set_current_buf(rs_buf)
   vim.bo[rs_buf].filetype = 'java'
   local function start()
-    local cfg = vim.tbl_extend('force', client.config('/tmp/ijtest', { completion_delay = 20 }),
+    local cfg = vim.tbl_extend('force', client.config('/tmp/ijtest', { completion = true, completion_delay = 20 }),
       { name = 'faux-intellij-restart', cmd = restart_server, root_dir = '/tmp' })
     local id = vim.lsp.start(cfg, { bufnr = rs_buf })
     vim.wait(2000, function() local c = id and vim.lsp.get_client_by_id(id); return c and c.initialized end)
@@ -1270,7 +1270,7 @@ do
   local mbuf = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_set_current_buf(mbuf)
   vim.bo[mbuf].filetype = 'java'
-  local cfg = vim.tbl_extend('force', client.config('/tmp/ijtest', { completion_delay = 20 }),
+  local cfg = vim.tbl_extend('force', client.config('/tmp/ijtest', { completion = true, completion_delay = 20 }),
     { name = 'faux-intellij-menu', cmd = menu_server, root_dir = '/tmp' })
   local mid = vim.lsp.start(cfg, { bufnr = mbuf })
   vim.wait(2000, function() local c = mid and vim.lsp.get_client_by_id(mid); return c and c.initialized end)
@@ -1303,6 +1303,72 @@ do
   -- Only the kind column: a kind Neovim knows stays its own, so a Color item still gets its swatch.
   local cols = client.menu_columns({ label = 'red', kind = 16, labelDetails = vim.empty_dict() })
   check('menu: nothing changed for an item with a kind', vim.deep_equal(cols, {}), vim.inspect(cols))
+end
+
+-- ---------------------------------------------------------------------------
+-- Completion is left to the user by default (NVIMLSP-46)
+-- ---------------------------------------------------------------------------
+-- The built-in setup ran beside nvim-cmp and blink.cmp: a second menu, a second request per key,
+-- a changed global 'completeopt' and an insert-mode <CR> over theirs. Off by default, attaching
+-- touches none of it and the server's replies pass through; `completion = true` brings it back.
+-- Stand-in clients only: a real one would shift the client ids later checks are ordered by.
+do
+  local stub = {
+    id = 4242,
+    server_capabilities = { completionProvider = { triggerCharacters = { '.' } } },
+    supports_method = function(_, m) return m == 'textDocument/completion' end,
+  }
+  --- Runs the plugin's on_attach with `opts` on a new buffer and reports what it set up there.
+  local function attach(opts)
+    local completeopt = vim.o.completeopt
+    local enabled = false
+    local orig_enable = vim.lsp.completion.enable
+    vim.lsp.completion.enable = function() enabled = true end
+    vim.cmd('enew')
+    local buf = vim.api.nvim_get_current_buf()
+    local ok, err = pcall(client.config('/tmp/ijtest', opts).on_attach, stub, buf)
+    vim.lsp.completion.enable = orig_enable
+    -- The group exists only once word triggers were set up for this buffer.
+    local has_group, triggers = pcall(vim.api.nvim_get_autocmds,
+      { event = 'InsertCharPre', buffer = buf, group = 'IntellijLspWordTrigger' .. buf })
+    local seen = {
+      ok = ok, err = err, enabled = enabled,
+      cr_mapped = vim.fn.maparg('<CR>', 'i', false, true).buffer == 1,
+      word_triggers = has_group and #triggers > 0,
+      completeopt_changed = vim.o.completeopt ~= completeopt,
+    }
+    vim.o.completeopt = completeopt
+    return seen
+  end
+  --- The reply a caller gets through the response fixes installed with `cfg`.
+  local function reply_through(cfg)
+    local rf = { id = 4243, handlers = {}, request = function(_, _, _, h)
+      h(nil, { isIncomplete = false, items = { { label = 'a' } } }, {})
+      return true, 1
+    end }
+    client.install_response_fixes(rf, cfg)
+    local got
+    rf:request('textDocument/completion', {}, function(_, r) got = r end, 0)
+    return got
+  end
+
+  local off = attach({})
+  check('completion off by default: attaching worked', off.ok, off.err)
+  check('completion off by default: Neovim\'s completion is not enabled', not off.enabled, vim.inspect(off))
+  check('completion off by default: no insert-mode <CR> map', not off.cr_mapped, vim.inspect(off))
+  check('completion off by default: no word triggers', not off.word_triggers, vim.inspect(off))
+  check("completion off by default: 'completeopt' untouched", not off.completeopt_changed, vim.inspect(off))
+  local plain = reply_through({})
+  check("completion off by default: the server's complete list stays complete",
+    plain and plain.isIncomplete == false, vim.inspect(plain))
+
+  local on = attach({ completion = true, completeopt = false })
+  check('completion = true: attaching worked', on.ok, on.err)
+  check('completion = true: Neovim\'s completion is enabled', on.enabled, vim.inspect(on))
+  check('completion = true: <CR> accepts', on.cr_mapped, vim.inspect(on))
+  check('completion = true: word triggers', on.word_triggers, vim.inspect(on))
+  local asked = reply_through({ completion = true })
+  check('completion = true: lists are asked for again while typing', asked and asked.isIncomplete == true, vim.inspect(asked))
 end
 
 -- ---------------------------------------------------------------------------

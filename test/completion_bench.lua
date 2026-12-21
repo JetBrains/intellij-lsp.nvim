@@ -51,6 +51,7 @@ require('intellij-lsp').setup({
   region = 'europe',
   data_sharing = 'none',
   build_tool = vim.env.BUILD_TOOL,
+  completion = true,
   completion_delay = tonumber(vim.env.COMPLETION_DELAY or '100'),
 })
 _G.TRACE, _G.SENT, _G.T0, _G.PUM_AT = {}, {}, 0, nil
