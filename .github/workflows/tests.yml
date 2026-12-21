@@ -1,0 +1,56 @@
+name: Tests
+
+# The suites that need no server: pure Lua logic, a throwaway git repository, and stand-in
+# sessions. The suites against a real intellij-server need a license and run elsewhere.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - '**.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Neovim ${{ matrix.nvim }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Nightly is an early warning, not a gate: a break there shows up without failing the run.
+    continue-on-error: ${{ matrix.nvim == 'nightly' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The latest release and the one before it, the pair the README promises, plus nightly.
+        nvim: [v0.12.7, v0.13.0, nightly]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Neovim ${{ matrix.nvim }}
+        uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: ${{ matrix.nvim }}
+
+      - run: nvim --version
+
+      # Each suite prints `FAIL` lines and exits non-zero when any check fails.
+      - name: units
+        run: nvim --headless -u NONE -l test/units.lua
+      - name: git_units
+        run: nvim --headless -u NONE -l test/git_units.lua
+      - name: git_e2e
+        run: nvim --headless -u NONE -l test/git_e2e.lua
+      - name: debug_panel
+        run: nvim --headless -u NONE -l test/debug_panel.lua
+      - name: references
+        run: nvim --headless -u NONE -l test/references.lua
+      - name: theme
+        run: nvim --headless -u NONE -l test/theme.lua
