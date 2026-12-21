@@ -524,6 +524,27 @@ function M.rebase_as_is_indent(result, bufnr)
   end
 end
 
+-- ---------------------------------------------------------------------------
+-- Built-in completion (`completion = true`)
+-- ---------------------------------------------------------------------------
+-- From here to `wait_for_menu`, and from `answer_completion_off_word` to `setup_enter_mapping`, the
+-- code drives Neovim's own completion menu, for users who run no completion plugin. It is off by
+-- default (NVIMLSP-46): most users already have an engine (nvim-cmp, blink.cmp or their own), and
+-- this setup would run beside it, with a second menu, a second request on every key, a changed
+-- global 'completeopt' and an insert-mode <CR> over theirs.
+--
+-- It exists because Neovim's built-in completion, used as it is, falls short with this server:
+-- * It opens only on the server's trigger characters, and the server lists only `.`, so typing a
+--   name never opens a menu (`setup_word_triggers`).
+-- * It filters and re-sorts a complete list by its own fuzzy score and loses the server's ranking
+--   (`ask_again_while_typing`, NVIMLSP-16), which in turn needs `drop_reply_past_word` and
+--   `answer_completion_off_word` (NVIMLSP-40).
+-- * Enter inserts a newline instead of accepting (`setup_enter_mapping`, `wait_for_menu`).
+-- * An item without a kind shows as Unknown (`menu_columns`).
+--
+-- Completion plugins handle all of this themselves. With `completion = false` the server's replies
+-- reach them unchanged, except for `rebase_as_is_indent` above, which any engine needs.
+
 --- Marks a completion list incomplete, so that Neovim asks again on each key typed while the menu
 --- is open, and the menu holds the server's answer for what is typed.
 ---
@@ -634,15 +655,18 @@ end
 --- @type table<integer, { client_id: integer, position: lsp.Position }>
 local answered = {}
 
---- Every fix a completion result needs. An emptied reply needs none of the others.
+--- Every fix a completion result needs. With `builtin` (`completion = true`) also the ones that
+--- only Neovim's own menu needs, which a completion plugin would not want: an incomplete list makes
+--- it ask the server again on every key. An emptied reply needs none of the others.
 --- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
 --- @param bufnr integer
 --- @param client_id integer
 --- @param ctx lsp.HandlerContext|nil
-function M.fix_completion(result, bufnr, client_id, ctx)
-  if client_id and M.drop_reply_past_word(result, client_id, ctx) then return end
+--- @param builtin boolean|nil
+function M.fix_completion(result, bufnr, client_id, ctx, builtin)
+  if builtin and client_id and M.drop_reply_past_word(result, client_id, ctx) then return end
   M.rebase_as_is_indent(result, bufnr)
-  M.ask_again_while_typing(result)
+  if builtin then M.ask_again_while_typing(result) end
   local position = type(result) == 'table' and vim.tbl_get(ctx or {}, 'params', 'position')
   if client_id and position and ctx.bufnr then
     answered[ctx.bufnr] = { client_id = client_id, position = position }
@@ -829,7 +853,10 @@ local RESPONSE_FIXES = {
 --- `vim.lsp.codelens`, pass callbacks of their own, which `Client:request` calls instead. Same
 --- technique as `versions.install`, which this stacks on top of.
 --- @param client vim.lsp.Client
-function M.install_response_fixes(client)
+--- @param cfg table|nil the plugin config; `completion = true` adds the completion fixes that only
+---                     Neovim's own menu needs (see `fix_completion`)
+function M.install_response_fixes(client, cfg)
+  local builtin = cfg ~= nil and cfg.completion == true
   local orig_request = client.request
   client.request = function(self, method, params, handler, bufnr, ...)
     local fix = RESPONSE_FIXES[method]
@@ -839,7 +866,7 @@ function M.install_response_fixes(client)
       return orig_request(self, method, params, handler, bufnr, ...)
     end
     return orig_request(self, method, params, function(err, result, ctx, ...)
-      fix(result, ctx and ctx.bufnr or bufnr or 0, self.id, ctx)
+      fix(result, ctx and ctx.bufnr or bufnr or 0, self.id, ctx, builtin)
       return h(err, result, ctx, ...)
     end, bufnr, ...)
   end
@@ -1328,12 +1355,13 @@ function M.config(root_dir, cfg, consent)
       -- The lens titles come from the server as `$(play) Run` and `$(debug) Debug`, VS Code's
       -- codicon markup, which Neovim renders literally. Stripped in the response rather than at
       -- display time, because `vim.lsp.codelens` owns the rendering and offers no hook into it.
-      M.install_response_fixes(client)
+      M.install_response_fixes(client, cfg)
       -- Neovim 0.13 cancels every pending lens request when it asks for the lenses, and
       -- `<leader>rr` and `<leader>rt` send their own.
       M.keep_own_lens_requests(client)
       -- No menu of everything in scope after a space or `=` (NVIMLSP-40).
-      M.answer_completion_off_word(client)
+      -- Only for Neovim's own menu (`completion = true`), like the rest of that setup.
+      if cfg.completion == true then M.answer_completion_off_word(client) end
       -- Kotlin signature help is empty after an argument in a call with no `)` yet (NVIMLSP-18).
       require('intellij-lsp.editor').install_signature_retry(client)
       -- A parked (unlicensed) server refuses every feature request; keep that out of the editor.
@@ -1345,9 +1373,10 @@ function M.config(root_dir, cfg, consent)
     end,
 
     on_attach = function(client, bufnr)
-      -- Built-in completion; no external completion plugin required. With autotrigger the
-      -- menu opens on the server's trigger characters ('.'), otherwise use <C-x><C-o>.
-      if client:supports_method('textDocument/completion') then
+      -- Neovim's built-in completion, set up only with `completion = true`, for users who run no
+      -- completion plugin (see "Built-in completion" above). Off by default, so the plugin leaves
+      -- the user's own engine alone; Neovim's `omnifunc` still gives <C-x><C-o> either way.
+      if cfg.completion == true and client:supports_method('textDocument/completion') then
         vim.lsp.completion.enable(true, client.id, bufnr,
           { autotrigger = cfg.autotrigger ~= false, convert = M.menu_columns })
         M.setup_completeopt(cfg)

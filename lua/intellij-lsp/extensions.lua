@@ -46,6 +46,9 @@ M.EDITOR_COMMANDS = {
   ['editor.action.rename'] = function() vim.lsp.buf.rename() end,
   ['editor.action.triggerSuggest'] = function()
     -- The menu only makes sense in insert mode; after a normal-mode edit there is nothing to feed.
+    -- Only when the plugin runs Neovim's own completion (`completion = true`): otherwise the user's
+    -- completion plugin owns the menu, and Neovim's would open on top of it.
+    if (require('intellij-lsp').config or {}).completion ~= true then return end
     if vim.fn.mode():sub(1, 1) == 'i' then vim.lsp.completion.get() end
   end,
   ['editor.action.triggerParameterHints'] = function() vim.lsp.buf.signature_help() end,

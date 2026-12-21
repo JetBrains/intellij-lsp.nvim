@@ -327,6 +327,38 @@ local function check_progress(cfg)
   end
 end
 
+--- Completion plugins whose Lua module is loaded, by the name users know them by.
+--- @return string[]
+local function completion_plugins()
+  local found = {}
+  for module, name in pairs({ cmp = 'nvim-cmp', ['blink.cmp'] = 'blink.cmp' }) do
+    if package.loaded[module] then table.insert(found, name) end
+  end
+  table.sort(found)
+  return found
+end
+
+--- Says who does completion. Off by default, nothing from the plugin opens a menu, which with no
+--- completion plugin looks like completion is broken; on next to a completion plugin, both run.
+--- @param cfg table
+local function check_completion(cfg)
+  local plugins = completion_plugins()
+  local others = table.concat(plugins, ', ')
+  if cfg.completion == true then
+    if #plugins > 0 then
+      vim.health.warn('completion: the plugin sets up Neovim\'s built-in completion, and ' .. others
+        .. ' is loaded too, so two menus and two requests per key', { 'set completion = false to leave completion to ' .. others })
+    else
+      vim.health.ok('completion: Neovim\'s built-in completion, set up by the plugin')
+    end
+  elseif #plugins > 0 then
+    vim.health.ok('completion: left to ' .. others)
+  else
+    vim.health.info('completion: left to your setup, and no completion plugin is loaded; <C-x><C-o> asks the server by hand,'
+      .. ' or set completion = true for a menu while you type')
+  end
+end
+
 --- Whether this Neovim is one the plugin supports.
 --- @return boolean
 local function check_nvim_version()
@@ -356,6 +388,7 @@ function M.check()
   check_root_and_build_system()
   check_running_clients()
   check_progress(cfg)
+  check_completion(cfg)
 end
 
 return M

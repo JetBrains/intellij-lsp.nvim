@@ -439,6 +439,16 @@ jvm_args
 filetypes
     Filetypes that trigger a server start. Default: { 'java', 'kotlin' }.
 
+completion
+    Set up Neovim's built-in completion menu for the server, for when you run
+    no completion plugin: the menu opens while you type a name as well as
+    after '.', keeps the server's ranking, and <CR> accepts the selected item.
+    Leave it off with nvim-cmp, blink.cmp or any other completion plugin,
+    which talk to the server on their own; it would run beside them. Off,
+    <C-x><C-o> still asks the server by hand. The options from autotrigger
+    to enter_accepts_completion apply only when this is on.
+    Default: false.
+
 autotrigger
     Open the completion menu on '.'. Set false to require <C-x><C-o>.
     Default: true.
