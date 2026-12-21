@@ -37,12 +37,6 @@
 --- there reads as a hang. The percentage frames are left alone -- a ticking number already says the
 --- same thing, and better. The timer runs only while such a frame is on screen; see `sync_dots`.
 ---
---- Neovim 0.11 has no in-place message: `nvim_echo` rejects `kind = 'progress'` outright ("invalid
---- key: kind"). There the line is a plain `nvim_echo` without history, which overwrites the message
---- area as long as only one lands between redraws -- two in a row stack up and raise the hit-enter
---- prompt. So on 0.11 every echo goes through a short coalescing delay (`legacy_echo`), and Neovim's
---- own rendering of `title` and `percent` is done by hand. See `M._progress_messages`.
----
 --- A server without a license parks itself: it loads the workspace model, then sends nothing more
 --- until a license is activated, and the phase it stopped in ("Loading workspace model from
 --- cache...") would sit there with its dots spinning as though the load were slow. While the server
@@ -78,8 +72,7 @@ local M = {}
 --- @field percent integer|nil
 --- @field tokens  table<string|integer, IntellijLspToken>
 --- @field rank    integer|nil  highest phase rank reached; startup never moves backwards
---- @field msg_id  integer|true|nil  the in-place progress message being updated; `true` on 0.11,
----                                 where the line is open but has no id
+--- @field msg_id  integer|nil  the in-place progress message being updated
 
 --- @type table<integer, IntellijLspClientStatus>
 local by_client = {}
@@ -119,17 +112,6 @@ local DOT_FRAMES = 3
 --- motion. Also far slower than the server's report rate, so the animation never competes with a
 --- real update for the message line -- a report simply lands on whichever frame is current.
 local DOT_INTERVAL_MS = 400
-
---- Whether `nvim_echo` supports in-place progress messages (`kind = 'progress'`, Neovim 0.12).
----
---- Probed by feature rather than by version, and exported so test/units.lua can drive the 0.11 path
---- on a newer Neovim. Without this check every report on 0.11 fails inside its `pcall`, and the
---- whole import goes by with nothing on screen.
-M._progress_messages = vim.fn.has('nvim-0.12') == 1
-
---- How long 0.11 echoes are held back so that a burst of reports becomes one echo. Short enough that
---- the line still reads as live; long enough that Neovim redraws between two of them.
-local LEGACY_COALESCE_MS = 100
 
 -- ---------------------------------------------------------------------------
 -- Pure core. No LSP session, no echoing -- all of this is driven directly by
@@ -325,11 +307,11 @@ local auto = false
 --- instead of spin.
 local dot_frame = 1
 
---- The 0.11 line: what 0.12 draws from `title`, `percent` and the text, spelled out by hand.
+--- The line Neovim draws for an in-place progress message: `TITLE: [N% ]text`.
 --- @param text string
 --- @param percent integer|nil
 --- @return string
-function M._legacy_line(text, percent)
+function M._drawn_line(text, percent)
   return TITLE .. ': ' .. (percent and (percent .. '% ') or '') .. text
 end
 
@@ -337,8 +319,8 @@ end
 ---
 --- A line wider than the message area wraps, and two lines in a one-line message area is the
 --- hit-enter prompt: Neovim stops and waits for Enter in the middle of the server's boot. The
---- in-place progress message of 0.12 is drawn as `TITLE: [N% ]text`, the same shape as the 0.11
---- line, so both are measured against that. `reserve` keeps room for what is appended after the
+--- in-place progress message is drawn as `TITLE: [N% ]text` (`M._drawn_line`), so the text is
+--- measured against that. `reserve` keeps room for what is appended after the
 --- cut, the animated dots, so the line does not wrap on the third dot either.
 --- @param text string
 --- @param percent integer|nil
@@ -348,7 +330,7 @@ end
 function M._fit(text, percent, reserve, space)
   space = space or vim.v.echospace
   if space <= 1 then return text end
-  local budget = space - 1 - vim.fn.strdisplaywidth(M._legacy_line('', percent)) - (reserve or 0)
+  local budget = space - 1 - vim.fn.strdisplaywidth(M._drawn_line('', percent)) - (reserve or 0)
   if vim.fn.strdisplaywidth(text) <= budget then return text end
   if budget < 1 then return '' end
   return M._cut_cells(text, budget - 1) .. '…'
@@ -370,44 +352,6 @@ function M._cut_cells(text, cells)
     used = used + w
   end
   return table.concat(out)
-end
-
---- The line waiting for `legacy_echo`'s timer, or nil when nothing is pending.
---- @type string|nil
-local legacy_pending = nil
-
---- The client `legacy_pending` was queued for.
---- @type integer|nil
-local legacy_owner = nil
-
---- Echoes `line` on 0.11, after `LEGACY_COALESCE_MS`, unless a later line replaces it first.
----
---- Cut to `v:echospace`, because a line that wraps is two lines, and two lines in a one-line message
---- area is the hit-enter prompt this whole path exists to avoid.
----
---- Every client shares the one pending line, since they share the one message area. A cancel that
---- names a client only drops a line queued for that client: a client that stops would otherwise
---- throw away another client's line, and when that line is the closing "Ready" nothing ever
---- replaces the "Indexing" line left on screen.
---- @param line string|nil nil cancels a pending echo
---- @param owner integer|nil the client the line is for, or whose line to cancel; nil cancels any
-function M._legacy_echo(line, owner)
-  if line == nil and owner ~= nil and owner ~= legacy_owner then return end
-  local scheduled = legacy_pending ~= nil
-  legacy_pending = line
-  legacy_owner = line and owner or nil
-  if scheduled or line == nil then return end
-  vim.defer_fn(function()
-    local text = legacy_pending
-    legacy_pending = nil
-    legacy_owner = nil
-    if not text then return end
-    local space = vim.v.echospace
-    if space > 1 and vim.fn.strdisplaywidth(text) > space then
-      text = M._cut_cells(text, space - 2) .. '…'
-    end
-    pcall(vim.api.nvim_echo, { { text } }, false, {})
-  end, LEGACY_COALESCE_MS)
 end
 
 --- Another consumer of LSP progress in the session, described in a few words, or nil if none is seen.
@@ -453,12 +397,6 @@ local function report(client_id)
   -- Decorated here, at the echo, and nowhere else: `st` keeps the server's own wording, so nothing
   -- that reads the state ever sees a dot.
   if not parked then text = M.animate(text, percent, dot_frame) end
-
-  if not M._progress_messages then
-    st.msg_id = true
-    M._legacy_echo(M._legacy_line(text, percent), client_id)
-    return
-  end
 
   -- Reusing `st.msg_id` is what makes this update one line instead of appending another.
   local opts = {
@@ -560,36 +498,24 @@ end
 --- still running after the index was flushed, so a refactor that routes this through the decoration
 --- is a bug -- test/units.lua pins it.
 ---
---- On 0.11 the closing frame is echoed only when it says something nothing else does. A client that
---- stopped has no final text to give, and at `ready-for-test` progress.lua's notification is already
---- the last word; a "Ready" echo right behind it would stack under it and raise the hit-enter prompt.
----
 --- `clear` empties the message line instead. That is the close for a line stepping aside for another
 --- progress plugin: any text left there, the server's phase or "Ready", is the duplicate the step
 --- aside exists to remove. Neovim has no call that deletes a message, but an update with empty text
 --- and no `title` draws nothing at all; with the title kept it would leave a bare "IntelliJ LSP:".
 --- @param client_id integer
 --- @param final string|nil text for the closing frame; omitted leaves the last text in place
---- @param announced boolean|nil another message already reports the completion
 --- @param clear boolean|nil leave the message line empty
-local function finish(client_id, final, announced, clear)
+local function finish(client_id, final, clear)
   local st = by_client[client_id]
   if not st or not st.msg_id then return end
 
-  if clear and M._progress_messages then
+  if clear then
     pcall(vim.api.nvim_echo, { { '' } }, false, {
       id = st.msg_id,
       kind = 'progress',
       source = 'intellij-lsp',
       status = 'success',
     })
-    st.msg_id = nil
-    sync_dots()
-    return
-  end
-
-  if not M._progress_messages then
-    M._legacy_echo(final and not announced and M._legacy_line(final) or nil, client_id)
     st.msg_id = nil
     sync_dots()
     return
@@ -621,7 +547,7 @@ local function paint(client_id)
   if not st then return end
   local parked = select(3, M.text(client_id, st))
   if auto and not parked and M.other_listener() then
-    finish(client_id, nil, nil, true)
+    finish(client_id, nil, true)
     return
   end
   report(client_id)
@@ -728,7 +654,7 @@ function M.setup_autocmds(opts)
   -- the indexing bar reaching 100%. It also matches `progress.is_ready`, the name this state
   -- already has in the code.
   require('intellij-lsp.progress').on_ready(function(client_id)
-    finish(client_id, 'Ready', true)
+    finish(client_id, 'Ready')
   end)
 
   -- A parked server sends no progress at all, so a license change is the only event that can repaint

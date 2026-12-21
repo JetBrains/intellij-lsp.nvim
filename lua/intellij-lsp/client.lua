@@ -260,24 +260,6 @@ function M.capabilities()
   return caps
 end
 
---- Whether the server pushes diagnostics to a client that sent these capabilities.
----
---- The server pushes `textDocument/publishDiagnostics` to a client that does not take
---- `workspace/diagnostic/refresh`, because it has no other way to bring that client's diagnostics
---- up to date after an index update. It still advertises `diagnosticProvider` to that client, and
---- Neovim pulls from every server that does. So on Neovim 0.11, which has no refresh handler, every
---- diagnostic came twice: once in the push namespace (`vim.lsp.intellij.1`) and once in the pull
---- namespace (`vim.lsp.intellij.1.nil`). 0.12 takes the refresh, and the server only answers pulls.
----
---- The same test the server makes in `AnalyzerLspServer.kt`, on what was sent rather than on the
---- Neovim version.
---- @param caps lsp.ClientCapabilities
---- @return boolean
-function M.server_pushes_diagnostics(caps)
-  return vim.tbl_get(caps, 'workspace', 'diagnostics', 'refreshSupport') ~= true
-    and vim.tbl_get(caps, 'textDocument', 'publishDiagnostics') ~= nil
-end
-
 --- Inlay hint options, answered over `workspace/configuration`.
 ---
 --- This table is what makes inlay hints appear at all, and its absence is not a soft failure.
@@ -382,10 +364,6 @@ function M.init_options(root_dir, cfg)
   }
 end
 
---- Buffers whose lenses `setup_codelens` asks for itself, on 0.11. 0.12's provider keeps its own.
---- @type table<integer, true>
-local lens_buffers = {}
-
 --- Code lenses for the buffer, i.e. the ▶ Run / 🐞 Debug lines above every main method.
 ---
 --- Same trap as inlay hints (see `setup_folding`'s neighbour below and the `inlay_hint.enable` call in
@@ -400,31 +378,11 @@ local lens_buffers = {}
 --- such a one-shot, and is deprecated for removal in Neovim 0.13. Neither asks again when the first
 --- import ends, which changes the lenses but not the buffer; `refresh_codelens` below does.
 ---
---- `enable` arrived with that reimplementation in 0.12, and this plugin supports 0.11+, so the older
---- one-shot is the fallback there rather than a hard error on a missing field. On 0.11 it needs the
---- autocmd the provider now owns, hence the two branches: same feature, whichever API exists.
----
---- pcall: both entry points validate the buffer, which can already be detached by the time a scheduled
+--- pcall: `enable` validates the buffer, which can already be detached by the time a scheduled
 --- attach runs (a server restart does this).
 --- @param bufnr integer
 function M.setup_codelens(bufnr)
-  if vim.lsp.codelens.enable then
-    pcall(vim.lsp.codelens.enable, true, { bufnr = bufnr })
-    return
-  end
-
-  lens_buffers[bufnr] = true
-  local group = vim.api.nvim_create_augroup('IntellijLspCodeLens' .. bufnr, { clear = true })
-  vim.api.nvim_create_autocmd({ 'BufEnter', 'InsertLeave', 'TextChanged' }, {
-    group = group,
-    buffer = bufnr,
-    desc = 'IntelliJ: refresh code lenses',
-    callback = function()
-      pcall(vim.lsp.codelens.refresh, { bufnr = bufnr })
-    end,
-  })
-  -- The buffer that was already open when the server attached never sees BufEnter.
-  pcall(vim.lsp.codelens.refresh, { bufnr = bufnr })
+  pcall(vim.lsp.codelens.enable, true, { bufnr = bufnr })
 end
 
 --- Asks again for the lenses in every buffer that shows this client's, as a `workspace/codeLens/refresh`
@@ -434,24 +392,17 @@ end
 --- A file opened during a project's first import got no Run Test / Debug Test lenses until it was
 --- entered again (NVIMLSP-22). Its lenses are asked for at attach, and the server answers from the
 --- project as it stands: before the import has put JUnit on the classpath no method is a test, and
---- the reply is empty. Nothing asked again once the import was done. On 0.11 the autocmd above asks
---- on BufEnter and after an edit, and 0.12's provider asks after an edit only. 271.2085.0 sends no
---- refresh. The server at main sends one after each index update, but only to a client that
---- advertises `workspace.codeLens.refreshSupport`, as 0.12 does and 0.11 does not.
+--- the reply is empty. Nothing asked again once the import was done: Neovim's provider asks after an
+--- edit only. 271.2085.0 sends no refresh. The server at main sends one after each index update, to
+--- a client that advertises `workspace.codeLens.refreshSupport`, as Neovim does.
 ---
---- On 0.12 this is Neovim's own handler for that refresh, which asks again where the provider holds
---- this client, so a buffer with lenses off stays off. 0.11 has none, and asks again in the buffers
---- `setup_codelens` set up.
+--- This is Neovim's own handler for that refresh, which asks again where the provider holds this
+--- client, so a buffer with lenses off stays off.
 --- @param client_id integer
 function M.refresh_codelens(client_id)
-  local handler = vim.lsp.codelens.enable and vim.lsp.handlers['workspace/codeLens/refresh']
+  local handler = vim.lsp.handlers['workspace/codeLens/refresh']
   if handler then
     pcall(handler, nil, nil, { method = 'workspace/codeLens/refresh', client_id = client_id })
-    return
-  end
-  local client = vim.lsp.get_client_by_id(client_id)
-  for bufnr in pairs(client and client.attached_buffers or {}) do
-    if lens_buffers[bufnr] then pcall(vim.lsp.codelens.refresh, { bufnr = bufnr }) end
   end
 end
 
@@ -470,7 +421,7 @@ local own_lens_requests = setmetatable({}, { __mode = 'k' })
 --- changed, and on a `workspace/codeLens/refresh`. The server answers a cancelled request with
 --- RequestCancelled, and Neovim drops that answer without calling the handler. `<leader>rt` straight
 --- after `:edit!` did nothing at all, nor did either key pressed while the lenses were being asked
---- for again. 0.11 and 0.12 cancel no lens request.
+--- for again. 0.12 cancels no lens request.
 ---
 --- `keep_own_lens_requests` turns down a cancel of a request sent here, which the server then
 --- answers. The provider still cancels its own stale ones. `<leader>rl` runs a lens through
@@ -573,85 +524,19 @@ function M.rebase_as_is_indent(result, bufnr)
   end
 end
 
---- Turns every insert/replace edit in a completion result into a plain edit over its insert range.
----
---- The server sends each Kotlin item as an `InsertReplaceEdit` with an empty `newText` at the
---- cursor, and leaves the real insertion to its `jetbrains.kotlin.completion.apply` command. It does
---- so even to Neovim 0.11, which does not advertise `insertReplaceSupport` and reads only
---- `textEdit.range` to place the menu. Finding no range, 0.11 started the completion at the
---- beginning of the typed word, so accepting the empty word deleted that word. The command then
---- replaced the prefix length it remembered, ending at the cursor, which by then covered the
---- previous line's newline and the indent: `greet` and Enter gave `println(message)greeter`
---- (NVIMLSP-12).
----
---- The insert range is the one LSP gives a client without replace support, and the only one 0.12
---- reads, so nothing changes on 0.12.
---- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
-function M.use_insert_ranges(result)
-  if type(result) ~= 'table' then return end
-  local items = result.items or result
-  if type(items) ~= 'table' then return end
-  for _, item in ipairs(items) do
-    local edit = type(item) == 'table' and item.textEdit
-    if type(edit) == 'table' and edit.insert and not edit.range then
-      edit.range, edit.insert, edit.replace = edit.insert, nil, nil
-    end
-  end
-end
-
---- Whether Neovim's completion keeps a client's previous items when a new reply from it lands.
----
---- 0.11 builds the new menu from every item already in it, then appends the reply's items. Nothing
---- is replaced or filtered. This server marks short-prefix results incomplete, so typing after
---- `java.` asks again on every key. On 0.11 the items for `java.` stayed in front of those for
---- `java.u`, `java.time` among them, and with `noinsert` the first was selected, so Enter inserted
---- an import nobody typed. Each reply also added a duplicate of the matching items. 0.12 drops the
---- previous items of each client that answered. Exported so test/units.lua can run either path.
-M._merges_stale_items = vim.fn.has('nvim-0.12') == 0
-
---- Takes this client's items out of the open completion menu, just before Neovim 0.11 merges its
---- new reply into it, so the reply replaces them as it does on 0.12 (`_merges_stale_items`).
----
---- Only for a reply with items. A cancelled request is answered too, and Neovim adds nothing for
---- it, so dropping the items then would close the menu until the next reply.
----
---- And only for a reply asked for from the current buffer, on the cursor's line. 0.11 throws away a
---- reply whose line the cursor has left, and dropping the items for one emptied a menu that nothing
---- then filled: a late reply for one buffer cleared the menu open in another served by the same
---- client.
---- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
---- @param client_id integer
---- @param ctx lsp.HandlerContext|nil
-function M.drop_stale_menu_items(result, client_id, ctx)
-  if not M._merges_stale_items or type(result) ~= 'table' then return end
-  local items = result.items or result
-  if type(items) ~= 'table' or #items == 0 then return end
-  if vim.fn.pumvisible() == 0 or vim.api.nvim_get_mode().mode:sub(1, 1) ~= 'i' then return end
-  if not ctx or ctx.bufnr ~= vim.api.nvim_get_current_buf() then return end
-  if vim.tbl_get(ctx, 'params', 'position', 'line') ~= vim.api.nvim_win_get_cursor(0)[1] - 1 then return end
-  local menu = vim.fn.complete_info({ 'items' }).items or {}
-  local keep = vim.tbl_filter(function(item)
-    return vim.tbl_get(item, 'user_data', 'nvim', 'lsp', 'client_id') ~= client_id
-  end, menu)
-  -- The column does not matter: Neovim calls `complete()` with its own one straight after.
-  if #keep < #menu then vim.fn.complete(vim.fn.col('.'), keep) end
-end
-
 --- Marks a completion list incomplete, so that Neovim asks again on each key typed while the menu
 --- is open, and the menu holds the server's answer for what is typed.
 ---
 --- The server calls a list complete once it holds every match, and Neovim then filters it as you
 --- type without asking again. It also orders the matches by its own fuzzy score, which sees only
---- the text, and with `noinsert` Enter takes the first (NVIMLSP-16). The menu for `StringBu` was
---- the reply for `StringB`: 0.11 re-sorted it on the `u`, with a scorer that favours a match at a
---- camel-case hump, and put `FastStringBuffer` above `StringBuffer`. 0.12 sorts a complete reply by
---- the score as it lands: after `prefix.tr` the `try` postfix template, which the server ranks
+--- the text, and with `noinsert` Enter takes the first (NVIMLSP-16). Neovim sorts a complete reply
+--- by that score as it lands: after `prefix.tr` the `try` postfix template, which the server ranks
 --- last, came first, and Enter wrapped the statement in a try block. Asked for `StringBu` and
 --- `prefix.tr`, the server puts `StringBuffer` and a method first.
 ---
 --- `nosort` in 'completeopt' would keep the server's order, but of the reply for the shorter text:
 --- after `names.f` the server ranks `forEach` above the `for` template, which it puts first once
---- `for` is typed. 0.12 leaves an incomplete reply in the server's order.
+--- `for` is typed. Neovim leaves an incomplete reply in the server's order.
 ---
 --- Each key typed with the menu open now costs a request, as it already did while the server cut
 --- the list at 25 items. A key that ends the word costs none (`answer_completion_off_word`).
@@ -660,30 +545,23 @@ function M.ask_again_while_typing(result)
   if type(result) == 'table' and type(result.items) == 'table' then result.isIncomplete = true end
 end
 
---- The menu columns of a completion item: the ones Neovim 0.12 shows, on 0.11 too, and no Unknown.
+--- The menu columns of a completion item that Neovim's own would get wrong: no Unknown in the kind
+--- column.
 ---
---- The server tells overloads apart only in `labelDetails`. Kotlin's `LocalDate.no` gives three
---- `now` items whose `detail` is `()`, `(clock: Clock!)` and `(zone: ZoneId!)`, and whose
---- `description` is `LocalDate!`. 0.12 appends `detail` to the label and shows `description` beside
---- it, as VS Code does. 0.11 shows the label alone and `item.detail`, which the server does not send,
---- so the three rows read `now` and nothing else (NVIMLSP-20).
----
---- Both versions show Unknown for an item without a kind. The Kotlin provider sends none for anything
+--- Neovim shows Unknown for an item without a kind. The Kotlin provider sends none for anything
 --- Java declares, every JDK method, field and class, nor for keywords and live templates. The Java
 --- provider sends none for live and postfix templates (`sout`, `.for`) or other items that stand for
 --- no declaration. Nothing else in the item says which it is: a Kotlin template, like a Java field,
 --- carries a `description` and nothing more. So the kind column stays empty, and the parameter list,
 --- the type, or the template's description tells what the item is.
 ---
---- Only the columns: what is inserted and filtered stays Neovim's. A kind Neovim knows stays its own,
---- so 0.12 still draws a Color item's swatch.
+--- Only that column: Neovim's own label, `labelDetails` and highlights stay, and a kind Neovim knows
+--- stays its own, so a Color item still gets its swatch.
 --- @param item lsp.CompletionItem
 --- @return table
 function M.menu_columns(item)
-  local details = type(item.labelDetails) == 'table' and item.labelDetails or {}
-  local columns = { abbr = item.label .. (details.detail or ''), menu = details.description or item.detail or '' }
-  if not vim.lsp.protocol.CompletionItemKind[item.kind] then columns.kind = '' end
-  return columns
+  if vim.lsp.protocol.CompletionItemKind[item.kind] then return {} end
+  return { kind = '' }
 end
 
 --- Whether completion asked for after `before`, a line up to the cursor, has something to complete:
@@ -714,9 +592,9 @@ end
 ---
 --- A one-letter prefix can take the server a second or two. `val d` asked, `ate = ` was typed
 --- meanwhile, and the reply opened a menu of everything in scope (`DEFAULT_BUFFER_SIZE`, `Char`,
---- `main`) after `val date = `. 0.11 filters a reply by the text as it was asked for, 0.12 and 0.13
---- by the word at the cursor as the reply lands, which after a space is none. Backspacing over the
---- word, or replacing its last letter with a space, left the cursor no further on, and did the same.
+--- `main`) after `val date = `. Neovim filters a reply by the word at the cursor as the reply lands,
+--- which after a space is none. Backspacing over the word, or replacing its last letter with a space,
+--- left the cursor no further on, and did the same.
 ---
 --- More letters typed after the request still get the reply, which Neovim filters, as
 --- `setup_word_triggers` relies on. So does a reply to a request for any position, by hand or from
@@ -756,18 +634,15 @@ end
 --- @type table<integer, { client_id: integer, position: lsp.Position }>
 local answered = {}
 
---- Every fix a completion result needs, in order: `rebase_as_is_indent` reads `range`, and an
---- emptied reply needs none of them.
+--- Every fix a completion result needs. An emptied reply needs none of the others.
 --- @param result lsp.CompletionList|lsp.CompletionItem[]|nil
 --- @param bufnr integer
 --- @param client_id integer
 --- @param ctx lsp.HandlerContext|nil
 function M.fix_completion(result, bufnr, client_id, ctx)
   if client_id and M.drop_reply_past_word(result, client_id, ctx) then return end
-  M.use_insert_ranges(result)
   M.rebase_as_is_indent(result, bufnr)
   M.ask_again_while_typing(result)
-  if client_id then M.drop_stale_menu_items(result, client_id, ctx) end
   local position = type(result) == 'table' and vim.tbl_get(ctx or {}, 'params', 'position')
   if client_id and position and ctx.bufnr then
     answered[ctx.bufnr] = { client_id = client_id, position = position }
@@ -813,7 +688,7 @@ M._enter_wait_ms = 500
 ---
 --- Each key typed with the menu open asks again (`ask_again_while_typing`), but the menu shows the
 --- old reply until the new one lands, filtered and in Neovim's order. That takes a round trip, and
---- Enter pressed straight after the last letter came first: `StringBu` and Enter on 0.11 inserted
+--- Enter pressed straight after the last letter came first: `StringBu` and Enter inserted
 --- `FastStringBuffer`, the top of the reply for `StringB`. Neovim also asks only after a delay,
 --- which Enter can beat with nothing in flight yet, so this asks itself then. `get` cancels that
 --- delay, and nothing is in flight to cancel.
@@ -970,35 +845,11 @@ function M.install_response_fixes(client)
   end
 end
 
---- Answers, with no result, a completion request that this client could not send because it has
---- stopped.
----
---- Neovim's completion keeps, per buffer, the clients it was enabled for, asks each one, and opens
---- the menu once every one has answered. 0.11 never drops a client that detaches, so after
---- `:IntellijLspRestart` it asked the stopped client as well as the new one. A stopped client sends
---- nothing and so answers nothing, and no menu opened in a buffer that was open before the restart,
---- though the new server's reply was in (NVIMLSP-19). `<C-x><C-o>` asks only the attached clients.
----
---- 0.12 drops a client from that list when it detaches. Doing that from here would make 0.11 fail
---- with "invalid client ID" the next time the file is reloaded from disk, as 0.12.6 does: the reload
---- hook enables the buffer's first client again, and that one is gone.
---- @param client vim.lsp.Client
-function M.answer_completion_when_stopped(client)
-  local orig_request = client.request
-  client.request = function(self, method, params, handler, bufnr, ...)
-    local sent, id = orig_request(self, method, params, handler, bufnr, ...)
-    if not sent and method == 'textDocument/completion' and handler then
-      handler(nil, nil, { method = method, client_id = self.id, bufnr = bufnr, params = params })
-    end
-    return sent, id
-  end
-end
-
 --- Answers, with an empty and complete list and without asking the server, Neovim's own request to
 --- refresh an incomplete list when the cursor ends no word (NVIMLSP-40).
 ---
 --- `ask_again_while_typing` marks every list incomplete, and Neovim 0.13 asks again for an
---- incomplete list on every key typed after it, menu or not. 0.11 and 0.12 ask only on a key typed
+--- incomplete list on every key typed after it, menu or not. 0.12 asks only on a key typed
 --- into an open menu, and a space or `=` closes the menu before Neovim sees the key. After
 --- `val date = ` or `for ` typed quickly, 0.13 asked again where no word was begun, and a menu of
 --- everything in scope (`DEFAULT_BUFFER_SIZE`, `Char`, `main`) opened. The complete answer also
@@ -1472,12 +1323,6 @@ function M.config(root_dir, cfg, consent)
         client.config.index_dir = experimental.indexDir
       end
 
-      -- One source of diagnostics: where the server pushes them (0.11), keep Neovim from also
-      -- pulling, or each one shows twice. Here, because Neovim decides to pull when a buffer attaches.
-      if client.server_capabilities and M.server_pushes_diagnostics(client.capabilities) then
-        client.server_capabilities.diagnosticProvider = nil
-      end
-
       -- Before any buffer attaches, so the first `didOpen` is already on the ledger.
       versions.install(client)
       -- The lens titles come from the server as `$(play) Run` and `$(debug) Debug`, VS Code's
@@ -1487,9 +1332,7 @@ function M.config(root_dir, cfg, consent)
       -- Neovim 0.13 cancels every pending lens request when it asks for the lenses, and
       -- `<leader>rr` and `<leader>rt` send their own.
       M.keep_own_lens_requests(client)
-      -- After a restart, Neovim 0.11 still waits for this client's completion (NVIMLSP-19).
-      M.answer_completion_when_stopped(client)
-      -- ...and gets no menu of everything in scope after a space or `=` (NVIMLSP-40).
+      -- No menu of everything in scope after a space or `=` (NVIMLSP-40).
       M.answer_completion_off_word(client)
       -- Kotlin signature help is empty after an argument in a call with no `)` yet (NVIMLSP-18).
       require('intellij-lsp.editor').install_signature_retry(client)
@@ -1502,7 +1345,7 @@ function M.config(root_dir, cfg, consent)
     end,
 
     on_attach = function(client, bufnr)
-      -- Built-in completion (0.11+); no external completion plugin required. With autotrigger the
+      -- Built-in completion; no external completion plugin required. With autotrigger the
       -- menu opens on the server's trigger characters ('.'), otherwise use <C-x><C-o>.
       if client:supports_method('textDocument/completion') then
         vim.lsp.completion.enable(true, client.id, bufnr,

@@ -97,20 +97,11 @@ local function join_option(base, extra)
   return base .. ',' .. extra
 end
 
---- Whether 'diffopt' takes an `inline:` item, which arrived in Neovim 0.12.
-local HAS_INLINE_DIFFOPT = vim.fn.has('nvim-0.12') == 1
-
 --- Switches the inline diff from characters to words, as IntelliJ highlights by words.
 ---
 --- 'diffopt' is global. It changes only while the user has not set it, so a deliberate choice in
 --- the user's config always wins.
----
---- Neovim 0.11 has no `inline:` item and rejects `inline:word` with E474. The error stopped the diff
---- view half-way through opening: the cursor stayed in the read-only pane, and `do` and `dp` were not
---- intercepted. 0.11 has nothing to switch to, as it always highlights from the first changed
---- character to the last, so there 'diffopt' stays as it is.
 local function prefer_word_diff()
-  if not HAS_INLINE_DIFFOPT then return end
   if vim.api.nvim_get_option_info2('diffopt', {}).was_set then return end
   vim.opt.diffopt:remove('inline:char')
   vim.opt.diffopt:append('inline:word')

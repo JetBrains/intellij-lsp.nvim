@@ -5,14 +5,11 @@
 --     nvim --headless -u NONE -l test/completion_accept_e2e.lua
 --
 -- Drives a second headless Neovim over RPC, because keys queued from a `-l` script are not
--- processed by its own loop. NVIM_BIN picks the Neovim that is driven, so the check can run on 0.11
--- whatever runs the driver. For Kotlin, 0.11 is the version worth running it on: it reads only
--- `textEdit.range` to place the menu, and the server sends Kotlin items as insert/replace edits, so
--- the empty word was placed at the start of `greet` and accepting it deleted `greet` before the
--- server's command inserted `greeter` at the remembered spot. The line vanished and `greeter` landed
--- on the line above. The Java checks are worth running on both: each failed them in its own way.
--- The last checks restart the server and type in both files again (NVIMLSP-19), which only 0.11
--- failed.
+-- processed by its own loop. NVIM_BIN picks the Neovim that is driven, so the check can run on
+-- each supported version (0.12 and 0.13) whatever runs the driver. The Kotlin items are
+-- insert/replace edits with an empty word, and the server's command inserts the text: Neovim 0.11,
+-- which read only `textEdit.range`, deleted `greet` before the command inserted `greeter`. The last
+-- checks restart the server and type in both files again (NVIMLSP-19).
 --
 -- Same layout as kotlin_e2e.lua: Kotlin sources under src/main/java, so a bare pom resolves them.
 -- Absolute: the driven Neovim runs in the project directory, where a relative path finds nothing.
