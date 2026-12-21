@@ -1685,9 +1685,28 @@ check('chooseAction handled', type(ext['intellij/chooseAction']) == 'function')
 check('runEditorCommand handled', type(ext['intellij/runEditorCommand']) == 'function')
 check('showConflicts handled', type(ext['intellij/showConflicts']) == 'function')
 
+-- An in-memory clipboard: a CI runner has no clipboard tool, and a real one would be overwritten.
+local real_clipboard, clip = vim.g.clipboard, {}
+local function use_clipboard(provider)
+  vim.g.clipboard = provider
+  vim.cmd('unlet! g:loaded_clipboard_provider')
+  vim.cmd('runtime autoload/provider/clipboard.vim')
+end
+use_clipboard({
+  name = 'units',
+  copy = {
+    ['+'] = function(lines) clip['+'] = lines end,
+    ['*'] = function(lines) clip['*'] = lines end,
+  },
+  paste = {
+    ['+'] = function() return clip['+'] or {} end,
+    ['*'] = function() return clip['*'] or {} end,
+  },
+})
 vim.fn.setreg('+', '')
 ext['intellij/copyToClipboard'](nil, { content = 'copied text' }, { client_id = 1 })
 check('clipboard receives the content', vim.fn.getreg('+') == 'copied text', vim.fn.getreg('+'))
+use_clipboard(real_clipboard)
 -- A malformed payload must not raise inside an LSP handler.
 local ok_copy = pcall(ext['intellij/copyToClipboard'], nil, {}, { client_id = 1 })
 check('copyToClipboard tolerates a missing content', ok_copy)
@@ -4577,10 +4596,14 @@ vim.api.nvim_feedkeys('q', 'x', false)
 vim.wait(200, function() return later > 0 end, 5)
 check('float: q is later', later == 1 and not vim.api.nvim_win_is_valid(win))
 
+-- The browser sign-in: on a machine without a display (a Linux CI runner), `1` pastes a code instead.
+local real_remote = require('intellij-lsp.signin').remote
+require('intellij-lsp.signin').remote = function() return false end
 started = {}
 win = activation.open(c, { change = true })
 vim.api.nvim_feedkeys('1', 'x', false)
 vim.wait(200, function() return #started > 0 end, 5)
+require('intellij-lsp.signin').remote = real_remote
 check('float: changing a license has no trial, 1 signs in', started[1] == 'login:9240' and not vim.api.nvim_win_is_valid(win),
   vim.inspect(started))
 
