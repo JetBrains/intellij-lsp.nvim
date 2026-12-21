@@ -135,9 +135,6 @@ local M = {}
 ---                                 answer numbered prompts (`vim.ui.select`) with a bare digit
 ---                                 instead of a digit plus <CR> (default true); lists longer than
 ---                                 nine entries still use the built-in line prompt
---- @field git boolean|nil          register `:IntellijGitStatus` and `:IntellijGitDiff` (default
----                                 true); these drive the `git` CLI and work independently of the
----                                 language server, in any filetype
 --- @field run boolean|nil          run a JVM main class with its output in a panel, via
 ---                                 `<leader>rr`, `:IntellijLspRun` and the server's Run/Debug code
 ---                                 lenses (default true); requires nvim-dap, and the code lenses are
@@ -768,9 +765,8 @@ local function finish_setup()
     require('intellij-lsp.decompiler').setup()
   end
 
-  -- Unlike the git wiring above, this sits *after* the server_path check: running resolves the
-  -- classpath, the JDK and the working directory through the language server, so with no server there
-  -- is nothing the commands could do. It must still run before the first attach, because `on_attach`
+  -- After the server_path check: running resolves the classpath, the JDK and the working directory
+  -- through the language server, so with no server there is nothing the commands could do. It must still run before the first attach, because `on_attach`
   -- installs the code-lens refresh and the lens handler registered here is what a click dispatches to.
   if M.config.run then
     require('intellij-lsp.run').setup()
@@ -846,7 +842,6 @@ function M.setup(opts)
     progress = 'auto',
     build_output = 'on_failure',
     single_key_select = true,
-    git = true,
     run = true,
     test = true,
     debug = true,
@@ -886,13 +881,6 @@ function M.setup(opts)
 
   if M.config.nowrap then
     vim.opt.wrap = false
-  end
-
-  -- Registered before the server_path check, like the colorscheme above: git integration drives the
-  -- `git` CLI and never touches vim.lsp, so a session with no server configured -- or one opened in a
-  -- repository with no Java in it at all -- should still get these commands.
-  if M.config.git then
-    require('intellij-lsp.git').setup()
   end
 
   -- With no `server_path`, fetch the published bundle for this platform. `ensure` calls back

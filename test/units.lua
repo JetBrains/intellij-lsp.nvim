@@ -6740,7 +6740,7 @@ vim.notify = function(msg, level) table.insert(notified, { msg = msg, level = le
 local function setup_with(on_attach)
   notified = {}
   -- No server, no download, no theme, no git: setup() validates, then stops at the missing server_path.
-  init.setup({ on_attach = on_attach, server_download = false, colorscheme = false, git = false })
+  init.setup({ on_attach = on_attach, server_download = false, colorscheme = false })
 end
 local function invalid_report()
   for _, n in ipairs(notified) do

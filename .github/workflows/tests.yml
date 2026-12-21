@@ -44,10 +44,6 @@ jobs:
       # Each suite prints `FAIL` lines and exits non-zero when any check fails.
       - name: units
         run: nvim --headless -u NONE -l test/units.lua
-      - name: git_units
-        run: nvim --headless -u NONE -l test/git_units.lua
-      - name: git_e2e
-        run: nvim --headless -u NONE -l test/git_e2e.lua
       - name: debug_panel
         run: nvim --headless -u NONE -l test/debug_panel.lua
       - name: references
