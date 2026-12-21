@@ -22,9 +22,8 @@ of the box matters, but never at the cost of overriding or breaking what they al
 change has to work for someone with a minimal config and for someone with a heavy one.
 
 - **Never overwrite a choice the user made.** Change a global option only while the user has not
-  set it (`nvim_get_option_info2(...).was_set`, as `theme.lua` does for 'termguicolors' and
-  `git/diff.lua` for 'diffopt'). Append to list options instead of assigning
-  (`setup_completeopt`). Apply the bundled colorscheme only when no other is active
+  set it (`nvim_get_option_info2(...).was_set`, as `theme.lua` does for 'termguicolors').
+  Append to list options instead of assigning (`setup_completeopt`). Apply the bundled colorscheme only when no other is active
   (`vim.g.colors_name`).
 - **Scope everything to what the plugin serves.** Keymaps are buffer-local to the buffers this
   server attaches to (so `grr` elsewhere keeps the user's own LSP), and new maps hang off the
@@ -84,7 +83,6 @@ lua/intellij-lsp/
   markdown.lua, entities.lua hover layout and HTML-entity decoding
   snippet_edit.lua           SnippetTextEdit inside workspace/applyEdit
   templates.lua, workspace.lua, select.lua, keymaps.lua, health.lua
-  git/                       :IntellijGit* views; independent of the LSP (never calls vim.lsp)
   theme.lua, theme/          the bundled Islands Dark colorscheme
 test/                        headless test scripts (see Testing)
 cog.toml                     Conventional Commits rules for cocogitto (CI)
@@ -171,8 +169,6 @@ Server-free suites, run in CI on every PR (0.12.x, 0.13.x, nightly as non-blocki
 
 ```sh
 nvim --headless -u NONE -l test/units.lua         # pure logic: launch, eula, client fixes, ...
-nvim --headless -u NONE -l test/git_units.lua     # git parsers on captured real git output
-nvim --headless -u NONE -l test/git_e2e.lua       # a throwaway git repo; needs git on PATH
 nvim --headless -u NONE -l test/debug_panel.lua   # stand-in nvim-dap session
 nvim --headless -u NONE -l test/references.lua
 nvim --headless -u NONE -l test/theme.lua
@@ -194,8 +190,8 @@ IJLS_SERVER=... nvim --headless -u NONE -l test/licensing_e2e.lua           # sk
 Conventions for tests:
 
 - Use the local `check(name, cond, detail)` helper every suite defines; keep the output format.
-- Generate fixtures (Maven/Gradle projects, git repos) in `vim.fn.tempname()` directories so a suite
-  is safe to rerun. Git parser fixtures are real captured output, not hand-written.
+- Generate fixtures (Maven/Gradle projects) in `vim.fn.tempname()` directories so a suite is safe
+  to rerun.
 - Suites must pass on a Linux CI runner as well as macOS: no clipboard provider, no display, and
   `signin.remote()` is true there, so stub what depends on the machine.
 - Anything that needs keys processed (completion, mappings) drives a second headless Neovim over
@@ -213,9 +209,8 @@ Conventions for tests:
   health check if it can fail silently.
 - Comments explain *why*: the observed behaviour, the Neovim or server version, the ticket.
   Functions exposed only for tests are prefixed with `_` (`M._contains`).
-- User-facing commands are `:IntellijLsp*` and `:IntellijGit*`. Plugin maps are buffer-local and
+- User-facing commands are `:IntellijLsp*`. Plugin maps are buffer-local and
   hang off the prefix in `keymaps.lua`; never hard-code `<leader>`.
-- Keep `git/` free of `vim.lsp`; git works in any buffer and any repository.
 
 ## Commits and pull requests
 

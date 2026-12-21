@@ -3,8 +3,8 @@
 https://github.com/user-attachments/assets/54f27900-c93a-4399-b78f-ac0a93856244
 
 A Neovim client for the `intellij-server` bundle: indexing, navigation, diagnostics, completion,
-quick fixes and refactorings, type and call hierarchy, formatting, file templates, run/debug and
-git for Java and Kotlin from a single server. Requires Neovim 0.12+ and about 2 GB of free memory
+quick fixes and refactorings, type and call hierarchy, formatting, file templates and run/debug
+for Java and Kotlin from a single server. Requires Neovim 0.12+ and about 2 GB of free memory
 for the server, more while a Maven or Gradle import runs beside it.
 
 The plugin supports the latest Neovim release and the one before it, today 0.13 and 0.12, the same
@@ -168,8 +168,7 @@ require('intellij-lsp').setup({
   build_output = 'on_failure',    -- open the output panel during import: 'always' | 'on_failure' | 'never'
   single_key_select = true,       -- answer numbered prompts with a bare digit
 
-  -- Git, run, debug ---------------------------------------------------------
-  git = true,                     -- :IntellijGitStatus, :IntellijGitDiff, :IntellijGitLog, :IntellijGitBranches
+  -- Run, debug --------------------------------------------------------------
   run = true,                     -- run the main class at the cursor (needs nvim-dap)
   test = true,                    -- run and debug tests: lenses, <leader>rt / <leader>dt, results (needs run)
   debug = true,                   -- breakpoints, stepping, debug panel (needs run and nvim-dap)
@@ -267,57 +266,3 @@ default); with it off, those rows are listed but cannot be opened.
 | `w` | add a watch (prompts) |
 | `dd` | remove the watch under the cursor |
 | `q` / `<Esc>` | close the panel |
-
-### `:IntellijGitStatus`
-
-| Key | Action |
-|---|---|
-| `j` / `k` | step; the editor shows that entry's diff |
-| `<CR>` | open the file and close the list |
-| `R` | refresh |
-| `q` / `<Esc>` | close and return to where you were |
-
-### `:IntellijGitDiff`
-
-Neovim's own diff mode: `]c` / `[c` (or IntelliJ's `F7` / `Shift+F7`) move between hunks and
-`do` takes the other side of a hunk. The revision pane is read-only, so `dp` is intercepted and
-explains why.
-
-The diff panes use the colours of IntelliJ's diff viewer. A deleted line is grey in the old pane,
-and the changed words inside a line get a stronger colour. Each pane has a header with its
-revision, and unchanged lines fold into one `⋯ N unchanged lines` bar. When your config does not set
-'diffopt', the first diff switches it from `inline:char` to `inline:word`, because IntelliJ
-highlights by words.
-
-### `:IntellijGitLog`
-
-| Key | Action |
-|---|---|
-| `j` / `k` | step; the editor shows that commit's affected files |
-| `<CR>` | open the commit detail view |
-| `/` | filter by message text |
-| `a` | filter by author |
-| `f` | filter by path |
-| `r` | set a revision range |
-| `c` | clear all filters |
-| `b` | switch branch |
-| `+` | load more commits |
-| `R` | refresh |
-| `q` / `<Esc>` | close and return to where you were |
-
-### Commit detail view (from the log)
-
-| Key | Action |
-|---|---|
-| `j` / `k` | step the file list; both diff panes refresh to show that file |
-| `<CR>` | open the same diff in its own tab (`q` closes the tab) |
-| `o` | open the file as it is now, on disk |
-| `q` / `<Esc>` | close and return to where you were |
-
-### `:IntellijGitBranches`
-
-| Key | Action |
-|---|---|
-| `<CR>` | check out the selected branch |
-| `R` | refresh |
-| `q` / `<Esc>` | close and return to where you were |

@@ -10,9 +10,8 @@ CONTENTS                                                *intellij-lsp-contents*
     5. Commands ............................... |intellij-lsp-commands|
     6. Navigation and editing ................. |intellij-lsp-navigation|
     7. Running and debugging .................. |intellij-lsp-run-debug|
-    8. Git .................................... |intellij-lsp-git|
-    9. Health check ........................... |intellij-lsp-health|
-   10. Troubleshooting ........................ |intellij-lsp-troubleshooting|
+    8. Health check ........................... |intellij-lsp-health|
+    9. Troubleshooting ........................ |intellij-lsp-troubleshooting|
 
 ==============================================================================
 1. Introduction                                     *intellij-lsp-introduction*
@@ -559,9 +558,6 @@ progress
 single_key_select
     Answer numbered prompts with a bare digit. Default: true.
 
-git
-    Register `:IntellijGitStatus` and `:IntellijGitDiff`. Default: true.
-
 run
     Run the main at the cursor with <leader>rr. Needs nvim-dap.
     Default: true.
@@ -621,10 +617,6 @@ debug
 :IntellijLspFileTemplate         Fill this empty file from a file template.
 :IntellijLspRename {path}      Rename the current file, updating
                                 references first. Needs `rename_files`.
-:IntellijGitStatus              The change list, with a live diff preview.
-:IntellijGitDiff [rev]           Side-by-side diff against the index, or `rev`.
-:IntellijGitLog [rev-range]      Browse and filter the commit log.
-:IntellijGitBranches             List branches and switch between them.
 :IntellijLspRun                  Run the main at the cursor.
 :IntellijLspRunStop              Stop the running program.
 :IntellijLspTest                 Run the test at the cursor: the method
@@ -722,17 +714,7 @@ See the README's "Running", "Debugging" and "Build output" sections for
 the full panel keymaps and behaviour.
 
 ==============================================================================
-8. Git                                                       *intellij-lsp-git*
-
-Read-only: a change list, a diff view, the commit log, and branch
-switching. Drives the `git` CLI directly, so it works in any filetype and
-needs no server configured.
-
-See the README's "Git" section for the full command reference and panel
-keymaps.
-
-==============================================================================
-9. Health check                                           *intellij-lsp-health*
+8. Health check                                          *intellij-lsp-health*
 
 Run `:checkhealth intellij-lsp` to check:
 
@@ -753,7 +735,7 @@ Run `:checkhealth intellij-lsp` to check:
       no build file, ...)
 
 ==============================================================================
-10. Troubleshooting                              *intellij-lsp-troubleshooting*
+9. Troubleshooting                              *intellij-lsp-troubleshooting*
 
 The server exits immediately~
     Most likely a failed license check (exit code 7): the server refused to
