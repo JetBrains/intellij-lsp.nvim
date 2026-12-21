@@ -1,0 +1,10 @@
+# Conventional Commits (https://www.conventionalcommits.org/en/v1.0.0/), checked by cocogitto
+# (https://docs.cocogitto.io). CI runs `cog check` on the commits of each pull request and
+# `cog verify` on its title; see .github/workflows/commits.yml. Nobody needs cog installed for that.
+#
+# The allowed types are cocogitto's defaults: feat, fix, build, chore, ci, docs, style, refactor,
+# perf, test, revert. The local hook in .githooks/commit-msg repeats that list for machines without
+# cog; change both together.
+
+# Merge commits are not allowed at all; a branch is rebased onto main, never merged with it.
+ignore_merge_commits = false
