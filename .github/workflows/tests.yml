@@ -48,5 +48,3 @@ jobs:
         run: nvim --headless -u NONE -l test/debug_panel.lua
       - name: references
         run: nvim --headless -u NONE -l test/references.lua
-      - name: theme
-        run: nvim --headless -u NONE -l test/theme.lua

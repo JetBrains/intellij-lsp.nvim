@@ -39,12 +39,8 @@ local state = nil
 
 --- Defines the feature's highlight groups.
 ---
---- Deliberately here rather than in theme/groups.lua: the feature works for users who never opted
---- into the bundled colorscheme, so these must resolve to something sane under any theme. `default =
---- true` makes them lose to a user's own override, and linking rather than copying hex means a
---- `:colorscheme` restyles them for free instead of going stale.
----
---- Under islands-dark these resolve through IncSearch/Search to IntelliJ's own Find-Usages greens.
+--- `default = true` makes them lose to a user's own override, and linking rather than copying hex
+--- means a `:colorscheme` restyles them for free instead of going stale.
 local function define_highlights()
   vim.api.nvim_set_hl(0, 'IntellijLspReferenceMatch', { link = 'IncSearch', default = true })
   vim.api.nvim_set_hl(0, 'IntellijLspReferencePreview', { link = 'Search', default = true })
