@@ -786,23 +786,16 @@ do
   vim.cmd('diffthis')
   vim.api.nvim_win_call(new_win, function() vim.cmd('diffthis') end)
 
-  -- Neovim 0.11 has no `inline:` item in 'diffopt' and rejected `inline:word` with E474, which
-  -- stopped the diff view half-way through opening.
-  local diffopt_before = vim.o.diffopt
   local styled, style_err = pcall(diff.style_panes, old_win, new_win, {
     old = { name = 'HEAD · src/100%.txt', readonly = true },
     new = { name = 'Your version' },
   })
   check('styling the panes raises no error', styled, style_err)
-  if vim.fn.has('nvim-0.12') == 1 then
-    -- Split by hand: `vim.opt.diffopt:get()` gives a list on 0.12 but a map on 0.13.
-    local items = vim.split(vim.o.diffopt, ',', { plain = true })
-    check('inline diff by words',
-      vim.tbl_contains(items, 'inline:word') and not vim.tbl_contains(items, 'inline:char'),
-      vim.o.diffopt)
-  else
-    check('diffopt untouched without inline:', vim.o.diffopt == diffopt_before, vim.o.diffopt)
-  end
+  -- Split by hand: `vim.opt.diffopt:get()` gives a list on 0.12 but a map on 0.13.
+  local items = vim.split(vim.o.diffopt, ',', { plain = true })
+  check('inline diff by words',
+    vim.tbl_contains(items, 'inline:word') and not vim.tbl_contains(items, 'inline:char'),
+    vim.o.diffopt)
   local old_hl = vim.wo[old_win].winhighlight
   local new_hl = vim.wo[new_win].winhighlight
   -- Neovim paints a line that only the old side has as DiffAdd. In the old pane that is a deletion.

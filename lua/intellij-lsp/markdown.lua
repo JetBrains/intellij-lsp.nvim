@@ -12,8 +12,8 @@
 ---
 --- So a destination Neovim cannot open is dropped and its link text kept, the lines of a paragraph
 --- are joined, and each paragraph is wrapped at word boundaries to the width the float can have.
---- Neovim 0.11 wraps a float's lines in the middle of a word ('linebreak' is off there), so joining
---- alone would have broken words instead. Code blocks, HTML blocks, headings, rules, tables and
+--- Wrapped here rather than by 'linebreak', so the float is sized to the wrapped text and not to the
+--- longest joined paragraph. Code blocks, HTML blocks, headings, rules, tables and
 --- blank lines are left as they are, and a hard break (two trailing spaces, or a backslash) stays a
 --- line break.
 

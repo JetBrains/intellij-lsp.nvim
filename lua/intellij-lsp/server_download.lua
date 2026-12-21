@@ -80,8 +80,8 @@ local SHA256_COMMANDS = {
 }
 
 --- SHA-256 of a file's contents, lowercase hex.
---- Hashed by an external tool: `vim.fn.sha256` takes the binary contents as a Blob, which Neovim
---- 0.11 rejects (E976), and reading the archive into Lua would hold all of it in memory.
+--- Hashed by an external tool: `vim.fn.sha256` needs the whole archive in memory, some 400 MB read
+--- into Lua and copied again into a Blob.
 --- @param path string
 --- @return string|nil
 local function sha256_file(path)
@@ -98,7 +98,7 @@ local function sha256_file(path)
       end
     end
   end
-  -- No usable tool: fine on 0.12+, where `sha256()` accepts a Blob.
+  -- No usable tool: hash it in memory.
   local file = io.open(path, 'rb')
   if not file then return nil end
   local contents = file:read('*a')

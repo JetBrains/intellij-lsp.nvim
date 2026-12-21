@@ -18,7 +18,7 @@ local function check(name, cond, detail)
 end
 
 --- Force-stops the clients with these ids. `vim.lsp.stop_client` is deprecated in 0.13, and
---- `Client:stop(true)` is the same call on every supported Neovim (0.11 made the methods colon calls).
+--- `Client:stop(true)` is the same call on every supported Neovim.
 --- @param ... integer|nil
 local function stop_clients(...)
   for _, id in ipairs({ ... }) do
@@ -844,43 +844,6 @@ check('<CR> inserts the completion text', accepted[1] == 'import java.util', vim
 local newline = type_into_buffer('ifoo<CR>bar<Esc>')
 check('<CR> still opens a line with no menu', vim.deep_equal(newline, { 'foo', 'bar' }), vim.inspect(newline))
 
--- A late completion reply for another buffer, or for a line the cursor has left, leaves the open
--- menu alone. 0.11 throws such a reply away, so taking the client's items out for it emptied the
--- menu, and nothing filled it again. Forced on, so 0.12 runs the 0.11 path too.
-do
-  local merges = client._merges_stale_items
-  client._merges_stale_items = true
-  local other = vim.api.nvim_create_buf(false, true)
-  local buf = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_set_current_buf(buf)
-  local left = {}
-  _G._units_open_menu = function()
-    -- Two items: 'completeopt' has no `menuone` yet here.
-    local mine = { nvim = { lsp = { client_id = 77 } } }
-    vim.fn.complete(vim.fn.col('.'), { { word = 'mine', user_data = mine }, { word = 'mine2', user_data = mine } })
-    return ''
-  end
-  -- The menu opens once the expression that asked for it is done, so the reply comes in the next.
-  local function late_reply(name, bufnr, line)
-    _G['_units_late_' .. name] = function()
-      local open = vim.fn.pumvisible()
-      client.drop_stale_menu_items({ items = { { label = 'late' } } }, 77,
-        { bufnr = bufnr, params = { position = { line = line, character = 0 } } })
-      left[name] = open == 1 and #vim.fn.complete_info({ 'items' }).items or 'no menu'
-      return ''
-    end
-    return '<C-r>=v:lua._units_open_menu()<CR><C-r>=v:lua._units_late_' .. name .. '()<CR>'
-  end
-  vim.api.nvim_feedkeys(vim.keycode('i' .. late_reply('other', other, 0) .. late_reply('row', buf, 4)
-    .. late_reply('here', buf, 0) .. '<Esc>'), 'tx', false)
-  check("a late reply for another buffer leaves this one's menu", left.other == 2, vim.inspect(left))
-  check('a late reply for another line leaves the menu', left.row == 2, vim.inspect(left))
-  check('a reply for the cursor still replaces the menu', left.here == 0, vim.inspect(left))
-  vim.api.nvim_buf_delete(buf, { force = true })
-  vim.api.nvim_buf_delete(other, { force = true })
-  client._merges_stale_items = merges
-end
-
 -- ---------------------------------------------------------------------------
 -- Completion keeps up while a word is typed
 -- ---------------------------------------------------------------------------
@@ -1047,7 +1010,7 @@ else
   faux_latency = 0
 
   -- Every list counts as incomplete, and 0.13 asks again for one on each key typed after it, a
-  -- space too. 0.11 and 0.12 close the menu before they see the space, and ask nothing either way.
+  -- space too. 0.12 closes the menu before it sees the space, and asks nothing either way.
   -- The wait before the space is a <Cmd>, which leaves the menu open, where <C-r>= would close it.
   faux_items = function() return { { label = 'foo' }, { label = 'format' } } end
   requests = {}
@@ -1058,8 +1021,8 @@ else
   check('keys after the word ask nothing more', vim.deep_equal(requests, { 'fo' }), vim.inspect(requests))
   check('no menu after the word', pum_after_word_end == 0, pum_after_word_end)
 
-  -- A slow reply to a request made in the word lands after ` = `: 0.11 filtered it by the text as
-  -- asked for, 0.12 and 0.13 by the empty word at the cursor, and each opened the menu there.
+  -- A slow reply to a request made in the word lands after ` = `: Neovim filters it by the empty
+  -- word at the cursor, and opened the menu there.
   faux_latency = 150
   requests = {}
   vim.api.nvim_feedkeys(vim.keycode(
@@ -1179,7 +1142,8 @@ end
 -- Completion after a restart (NVIMLSP-19)
 -- ---------------------------------------------------------------------------
 -- Neovim 0.11 kept asking the stopped client of a buffer that was open before :IntellijLspRestart,
--- and waited for its answer before opening the menu, so no menu opened. Through the real on_init
+-- and waited for its answer before opening the menu, so no menu opened. Neovim now drops a client
+-- that detaches; this pins that it stays so. Through the real on_init
 -- and on_attach, and a graceful stop, since a forced one leaves this faux server running. Once it
 -- has exited it sends nothing, as a real client does over its closed pipe.
 do
@@ -1256,10 +1220,9 @@ end
 -- ---------------------------------------------------------------------------
 -- What the completion menu shows (NVIMLSP-20)
 -- ---------------------------------------------------------------------------
--- The server tells overloads apart only in `labelDetails`, which 0.11 did not show: Kotlin's
--- LocalDate.no gave three rows of `now Unknown`, Java's three of `now Method`. Kotlin sends no kind
--- for what Java declares, and neither language one for a live template, which both versions showed
--- as Unknown. The items are shaped as the real server sends them, through the real on_attach.
+-- The server tells overloads apart only in `labelDetails`: Kotlin's LocalDate.no gives three `now`
+-- items told apart by their parameters. Kotlin sends no kind for what Java declares, and neither
+-- language one for a live template, which Neovim shows as Unknown. The items are shaped as the real server sends them, through the real on_attach.
 do
   local function menu_server(dispatch)
     return {
@@ -1337,11 +1300,9 @@ do
   if mid then vim.lsp.get_client_by_id(mid):stop() end
   vim.wait(2000, function() return vim.lsp.get_client_by_id(mid) == nil end)
 
-  -- Only the columns: what is inserted and filtered stays Neovim's, and a kind Neovim knows stays its
-  -- own, so 0.12 still draws a Color item's swatch.
-  local cols = client.menu_columns and client.menu_columns({ label = 'red', kind = 16, labelDetails = vim.empty_dict() }) or {}
-  check('menu: only abbr and menu for an item with a kind',
-    vim.deep_equal(cols, { abbr = 'red', menu = '' }), vim.inspect(cols))
+  -- Only the kind column: a kind Neovim knows stays its own, so a Color item still gets its swatch.
+  local cols = client.menu_columns({ label = 'red', kind = 16, labelDetails = vim.empty_dict() })
+  check('menu: nothing changed for an item with a kind', vim.deep_equal(cols, {}), vim.inspect(cols))
 end
 
 -- ---------------------------------------------------------------------------
@@ -1392,10 +1353,7 @@ do
       }
     end
   end
-  local function held(buf)
-    if vim.fn.has('nvim-0.12') == 1 then return #vim.lsp.codelens.get({ bufnr = buf }) end
-    return #vim.lsp.codelens.get(buf)
-  end
+  local function held(buf) return #vim.lsp.codelens.get({ bufnr = buf }) end
   --- Opens a test file on a server still importing, and lets the import finish.
   local function open_and_import(name, cfg)
     local state = { asked = 0, imported = false }
@@ -2242,14 +2200,14 @@ check('prose with a number is kept',
 local long = 'Initializing server: Loading workspace model from cache'
 local fit = status._fit(long, nil, 4, 60)
 check('fit: a long line is cut to the width',
-  vim.fn.strdisplaywidth(status._legacy_line(fit .. ' ...')) <= 59, status._legacy_line(fit .. ' ...'))
+  vim.fn.strdisplaywidth(status._drawn_line(fit .. ' ...')) <= 59, status._drawn_line(fit .. ' ...'))
 check('fit: the cut is marked', fit:sub(-3) == '…', fit)
 check('fit: a short line is left alone', status._fit('Ready', nil, 0, 60) == 'Ready')
-check('fit: the percent counts', vim.fn.strdisplaywidth(status._legacy_line(status._fit(long, 42, 0, 50), 42)) <= 49)
+check('fit: the percent counts', vim.fn.strdisplaywidth(status._drawn_line(status._fit(long, 42, 0, 50), 42)) <= 49)
 check('fit: no width leaves the text', status._fit(long, nil, 0, 0) == long)
 local wide = status._fit('Indexing: ' .. ('界'):rep(40), nil, 4, 60)
 check('fit: wide characters are cut by cells',
-  vim.fn.strdisplaywidth(status._legacy_line(wide .. ' ...')) <= 59, vim.fn.strdisplaywidth(status._legacy_line(wide .. ' ...')))
+  vim.fn.strdisplaywidth(status._drawn_line(wide .. ' ...')) <= 59, vim.fn.strdisplaywidth(status._drawn_line(wide .. ' ...')))
 check('fit: a cut never splits a wide character', status._cut_cells('a界b', 2) == 'a', status._cut_cells('a界b', 2))
 check('frame 1 is one dot', status.animate('Importing: Maven', nil, 1) == 'Importing: Maven .',
   status.animate('Importing: Maven', nil, 1))
@@ -2343,16 +2301,14 @@ check('reset clears the client', status.get(CID) == nil)
 
 -- The in-place message. Reusing the id is what keeps ten reports a second on one line instead of
 -- scrolling the message area; without it the hit-enter prompt would fire constantly. This checks
--- Neovim itself, so it runs only where the API exists; the 0.11 fallback has its own block below.
-if status._progress_messages then
+-- Neovim itself.
+do
   local pm = { kind = 'progress', source = 'intellij-lsp', title = 'IntelliJ LSP', status = 'running' }
   local first = vim.api.nvim_echo({ { 'Importing: Maven' } }, false, pm)
   check('nvim_echo returns a message id', type(first) == 'number', type(first))
   pm.id = first
   local second = vim.api.nvim_echo({ { 'Indexing' } }, false, pm)
   check('passing the id back reuses the message', second == first, tostring(second))
-else
-  print('skip nvim_echo progress message checks: this Neovim has no in-place messages')
 end
 
 -- Regression: the server re-runs a short `Indexing` begin/end on every file event after the initial
@@ -2364,9 +2320,6 @@ do
   local progress_mod = require('intellij-lsp.progress')
   local SID = 4343
   local real_get, real_echo, real_notify = vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify
-  -- The 0.12 path, which the stubbed nvim_echo lets any Neovim run.
-  local real_flag = status._progress_messages
-  status._progress_messages = true
   local echoes = {}
   vim.lsp.get_client_by_id = function(id) return id == SID and { name = client.NAME } or nil end
   vim.api.nvim_echo = function(chunks, _, opts)
@@ -2401,7 +2354,6 @@ do
   status.reset(SID)
   progress_mod.reset(SID)
   vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
-  status._progress_messages = real_flag
 end
 
 -- Regression: a server without a license parks right after loading the workspace model and sends no
@@ -2412,9 +2364,6 @@ do
   local licensing = require('intellij-lsp.licensing')
   local SID = 4345
   local real_get, real_echo, real_notify = vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify
-  -- The 0.12 path, which the stubbed nvim_echo lets any Neovim run.
-  local real_flag = status._progress_messages
-  status._progress_messages = true
   local echoes = {}
   vim.lsp.get_client_by_id = function(id) return id == SID and { name = client.NAME } or nil end
   vim.api.nvim_echo = function(chunks, _, opts)
@@ -2452,7 +2401,6 @@ do
   status.reset(SID)
   licensing.reset(SID)
   vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
-  status._progress_messages = real_flag
 end
 
 -- The server reports nothing until it reads `initialize`, which on a slow VM or a cold disk is 5-10
@@ -2460,9 +2408,6 @@ end
 do
   local SID = 4346
   local real_get, real_echo, real_notify = vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify
-  -- The 0.12 path, which the stubbed nvim_echo lets any Neovim run.
-  local real_flag = status._progress_messages
-  status._progress_messages = true
   local echoes = {}
   local fake = { name = client.NAME, initialized = false }
   vim.lsp.get_client_by_id = function(id) return id == SID and fake or nil end
@@ -2506,7 +2451,6 @@ do
   status.teardown_autocmds()
   status.reset(SID)
   vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
-  status._progress_messages = real_flag
 end
 
 -- `progress = 'auto'`: with fidget.nvim installed the same percentage showed twice, once in fidget's
@@ -2519,9 +2463,6 @@ do
   local SID = 4347
   local real_get, real_echo, real_notify = vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify
   local real_handler = vim.lsp.handlers['$/progress']
-  -- The 0.12 path, which the stubbed nvim_echo lets any Neovim run.
-  local real_flag = status._progress_messages
-  status._progress_messages = true
   local echoes, notes = {}, {}
   local fake = { name = client.NAME, initialized = false }
   vim.lsp.get_client_by_id = function(id) return id == SID and fake or nil end
@@ -2614,63 +2555,6 @@ do
   licensing.reset(SID)
   progress_mod.reset(SID)
   vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
-  status._progress_messages = real_flag
-end
-
--- Neovim 0.11: `nvim_echo` rejects `kind = 'progress'` ("invalid key: kind"), and the pcall around it
--- swallowed every report, so a whole import went by with nothing on screen. The fallback is a plain
--- echo, coalesced so that a burst of reports is one echo and never stacks into the hit-enter prompt.
-do
-  local progress_mod = require('intellij-lsp.progress')
-  local SID = 4344
-  local real_get, real_echo, real_notify = vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify
-  local real_flag = status._progress_messages
-  local echoes, notes = {}, {}
-  status._progress_messages = false
-  vim.lsp.get_client_by_id = function(id) return id == SID and { name = client.NAME } or nil end
-  vim.api.nvim_echo = function(chunks, history, opts)
-    if next(opts or {}) ~= nil then error('invalid key: kind') end
-    table.insert(echoes, { text = chunks[1][1], history = history })
-  end
-  vim.notify = function(msg) table.insert(notes, msg) end
-  status.setup_autocmds()
-  local function fire(kind, message, percentage)
-    vim.api.nvim_exec_autocmds('LspProgress', { data = { client_id = SID, params = {
-      token = 'l1', value = { kind = kind, title = 'Indexing', message = message, percentage = percentage },
-    } } })
-  end
-  local function settle() vim.wait(300, function() return false end) end
-
-  check('0.11 line: title and percent spelled out', status._legacy_line('Indexing', 47) == 'IntelliJ LSP: 47% Indexing',
-    status._legacy_line('Indexing', 47))
-  check('0.11 line: no percent, no number', status._legacy_line('Importing: Maven') == 'IntelliJ LSP: Importing: Maven')
-
-  fire('begin'); fire('report', '10%', 10); fire('report', '47%', 47)
-  settle()
-  check('0.11: a burst of reports is one echo', #echoes == 1, vim.inspect(echoes))
-  check('0.11: the echo is the latest report', echoes[1] and echoes[1].text == 'IntelliJ LSP: 47% Indexing',
-    vim.inspect(echoes[1]))
-  check('0.11: kept out of :messages', echoes[1] and echoes[1].history == false)
-  check('0.11: the line counts as open', status.get(SID).msg_id ~= nil)
-
-  fire('end'); fire('begin'); fire('report', '90%', 90)
-  progress_mod.handlers()['intellij/ready-for-test'](nil, nil, { client_id = SID })
-  settle()
-  check('0.11: ready closes the line', status.get(SID).msg_id == nil)
-  check('0.11: the ready notification is the last word', #echoes == 1 and notes[#notes] == 'IntelliJ LSP: indexing complete',
-    vim.inspect({ echoes = echoes, notes = notes }))
-
-  fire('end'); fire('begin'); fire('report', '0%', 0); fire('end')
-  settle()
-  check('0.11: a post-ready round closes with Ready', echoes[#echoes].text == 'IntelliJ LSP: Ready',
-    vim.inspect(echoes[#echoes]))
-  check('0.11: and only Ready', #echoes == 2, #echoes)
-
-  status.teardown_autocmds()
-  status.reset(SID)
-  progress_mod.reset(SID)
-  status._progress_messages = real_flag
-  vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
 end
 
 -- Regression (GH #10): Neovim runs `on_exit` in a fast event, and `reset` from there closed the line
@@ -2680,8 +2564,6 @@ end
 do
   local SID = 4545
   local real_get, real_echo = vim.lsp.get_client_by_id, vim.api.nvim_echo
-  local real_flag = status._progress_messages
-  status._progress_messages = true
   local closes = {}
   vim.lsp.get_client_by_id = function(id) return id == SID and { name = client.NAME, initialized = false } or nil end
   vim.api.nvim_echo = function(chunks, _, opts)
@@ -2706,95 +2588,7 @@ do
   -- From the main loop, so a failure above does not leave a live line behind for later checks.
   status.reset(SID)
   status.teardown_autocmds()
-  status._progress_messages = real_flag
   vim.lsp.get_client_by_id, vim.api.nvim_echo = real_get, real_echo
-end
-
--- Regression: on 0.11 every client shares the one pending echo, and a client that stopped cancelled
--- it whoever it was for. Another client's line queued within the 100 ms coalescing window around
--- the exit was lost; when that line was its closing "Ready", the "Indexing" line before it stayed on
--- screen with nothing left to replace it. Percentages keep the dots timer from re-echoing a dropped
--- line, which would hide the loss.
-do
-  local progress_mod = require('intellij-lsp.progress')
-  local real_get, real_echo, real_notify = vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify
-  local real_flag = status._progress_messages
-  status._progress_messages = false
-  local ids, echoes = {}, {}
-  vim.lsp.get_client_by_id = function(id) return ids[id] and { name = client.NAME, initialized = true } or nil end
-  vim.api.nvim_echo = function(chunks) table.insert(echoes, chunks[1][1]) return 1 end
-  vim.notify = function() end
-  status.setup_autocmds()
-
-  local function fire(id, kind, message, percentage)
-    vim.api.nvim_exec_autocmds('LspProgress', { data = { client_id = id, params = {
-      token = 'shared' .. id, value = { kind = kind, title = 'Indexing', message = message, percentage = percentage },
-    } } })
-  end
-  local function pause(ms) vim.wait(ms, function() return false end) end
-  -- On a libuv timer, the fast context `on_exit` runs in.
-  local function in_fast(fn)
-    local t = vim.uv.new_timer()
-    t:start(0, 0, function() t:close(); fn() end)
-  end
-  local function echoed(text)
-    for _, e in ipairs(echoes) do if e:find(text, 1, true) then return true end end
-    return false
-  end
-  local function open(a, b)
-    ids[a], ids[b] = true, true
-    fire(a, 'begin', 'A', 10); fire(b, 'begin', 'B', 10)
-    pause(150)
-    echoes = {}
-  end
-
-  -- B's report is already queued on the main loop when A's `on_exit` runs, so it lands between that
-  -- and the reset `on_exit` defers.
-  open(4601, 4602)
-  in_fast(function()
-    vim.schedule(function() fire(4602, 'report', 'B-update', 50) end)
-    status.reset(4601)
-  end)
-  vim.wait(300, function() return echoed('B-update') end, 10)
-  check('shared echo: a report queued before another client exits is shown', echoed('B-update'), vim.inspect(echoes))
-
-  open(4611, 4612)
-  fire(4612, 'report', 'B-update', 50)
-  pause(20)
-  in_fast(function() status.reset(4611) end)
-  vim.wait(300, function() return echoed('B-update') end, 10)
-  check('shared echo: another client exiting keeps a pending report', echoed('B-update'), vim.inspect(echoes))
-
-  open(4621, 4622)
-  progress_mod.handlers()['intellij/ready-for-test'](nil, nil, { client_id = 4622 })
-  fire(4622, 'begin', 'B-round', 40)
-  pause(150)
-  echoes = {}
-  fire(4622, 'end')
-  pause(20)
-  in_fast(function() status.reset(4621) end)
-  vim.wait(300, function() return echoed('Ready') end, 10)
-  check('shared echo: another client exiting keeps a pending Ready', echoed('Ready'), vim.inspect(echoes))
-
-  -- A client's own pending line still goes with it: a dead client has nothing left to report.
-  ids[4631] = true
-  fire(4631, 'begin', 'A', 10)
-  pause(150)
-  echoes = {}
-  fire(4631, 'report', 'A-update', 50)
-  pause(20)
-  in_fast(function() status.reset(4631) end)
-  pause(200)
-  check('shared echo: an exiting client cancels its own pending line', #echoes == 0, vim.inspect(echoes))
-
-  status.teardown_autocmds()
-  for id in pairs(ids) do
-    status.reset(id)
-    progress_mod.reset(id)
-  end
-  pause(150)
-  status._progress_messages = real_flag
-  vim.lsp.get_client_by_id, vim.api.nvim_echo, vim.notify = real_get, real_echo, real_notify
 end
 
 -- SIGKILL from outside is nearly always the OOM killer; Neovim's own exit message only names the signal.
@@ -3518,7 +3312,7 @@ check('versions: unknown value -> no version', versions.translate(CID, URI, 40) 
 check('versions: absent version -> no version', versions.translate(CID, URI, nil) == versions.NO_VERSION)
 check('versions: explicit null -> no version', versions.translate(CID, URI, vim.NIL) == versions.NO_VERSION)
 -- What "no version" has to mean on this Neovim: an edit Neovim applies without the version check,
--- even to a buffer far newer than the edit. Stamped with `vim.NIL`, 0.11 raised; with nil, 0.12 does.
+-- even to a buffer far newer than the edit. Stamped with nil, Neovim raises.
 ;(function()
   local nv_buf = vim.api.nvim_create_buf(false, true)
   -- Named, so that its URI leads back to this buffer and not to a new one.
@@ -3883,8 +3677,8 @@ client.rebase_as_is_indent(ai_default, ai_buf)
 check('asIs from itemDefaults counts', ai_default.items[1].textEdit.newText == 'x\n\ty', ai_default.items[1].textEdit.newText)
 
 -- NVIMLSP-12: a Kotlin item is an empty insert/replace edit at the cursor, applied by a command.
--- Neovim 0.11 reads only `range`, so without one it started the menu at the word and accepting the
--- empty word deleted `greet` before the command ran.
+-- Neovim 0.11 read only `range`, so without one it started the menu at the word and accepting the
+-- empty word deleted `greet` before the command ran. Neovim reads the insert range itself.
 -- A function of its own: the main chunk is at Lua's limit of 200 locals.
 ;(function()
 local function kt_item(char)
@@ -3894,21 +3688,8 @@ local function kt_item(char)
     command = { title = 'Apply Completion', command = 'jetbrains.kotlin.completion.apply', arguments = { 1 } },
   }
 end
-local ir_result = { isIncomplete = true, items = { kt_item(9), { label = 'plain', textEdit = { newText = 'x', range = { start = { line = 6, character = 4 }, ['end'] = { line = 6, character = 9 } } } } } }
-client.fix_completion(ir_result, ai_buf)
-local ir_edit = ir_result.items[1].textEdit
-check('insert/replace edit becomes a range edit over the insert range',
-  ir_edit.range and ir_edit.range.start.character == 9 and ir_edit.insert == nil and ir_edit.replace == nil, vim.inspect(ir_edit))
-check('a range edit is left alone', ir_result.items[2].textEdit.range.start.character == 4, vim.inspect(ir_result.items[2].textEdit))
-local ir_list = { kt_item(9) }
-client.use_insert_ranges(ir_list)
-check('a bare item list is converted too', ir_list[1].textEdit.range ~= nil, vim.inspect(ir_list[1].textEdit))
-client.use_insert_ranges(nil)
-client.use_insert_ranges(vim.NIL)
-client.use_insert_ranges({ items = vim.NIL })
-check('nil, vim.NIL and items = vim.NIL pass through', true)
--- The decisive check, against this Neovim's own conversion: the menu starts at the server's
--- column 9, after `greet`, not at the word start 4. Private API, so skipped if it ever moves.
+-- Against this Neovim's own conversion: the menu starts at the server's column 9, after `greet`,
+-- not at the word start 4. Private API, so skipped if it ever moves.
 if vim.lsp.completion and vim.lsp.completion._convert_results then
   local fixed = { isIncomplete = true, items = { kt_item(9) } }
   client.fix_completion(fixed, ai_buf)
@@ -4924,30 +4705,6 @@ vim.lsp.handlers['window/showDocument'] = function(_, params) delegated = params
 signin.show_document(nil, { uri = 'file:///tmp/A.java' }, { client_id = 9301 })
 check('page: a file goes to the default handler, no float', delegated and delegated.uri == 'file:///tmp/A.java' and float_text() == nil)
 
--- NVIMLSP-12: after a Kotlin completion the server selects the end of the word. The stand-in
--- handler does what 0.11's does: its `normal! zv` clamps the cursor onto the last character.
-local eol_buf = vim.api.nvim_create_buf(true, false)
-vim.api.nvim_buf_set_name(eol_buf, vim.fn.tempname() .. '-Eol.kt')
-vim.api.nvim_set_current_buf(eol_buf)
-vim.api.nvim_buf_set_lines(eol_buf, 0, -1, false, { 'fun main() {', '    greeter', '}' })
-vim.lsp.handlers['window/showDocument'] = function(_, p)
-  local line = vim.api.nvim_buf_get_lines(0, p.selection.start.line, p.selection.start.line + 1, false)[1]
-  vim.api.nvim_win_set_cursor(0, { p.selection.start.line + 1, math.min(p.selection.start.character, #line - 1) })
-  return { success = true }
-end
-local eol_at = {}
-_G._units_eol = function(char)
-  local pos = { line = 1, character = char }
-  signin.show_document(nil, { uri = vim.uri_from_bufnr(eol_buf), selection = { start = pos, ['end'] = pos } }, { client_id = 9301 })
-  eol_at[#eol_at + 1] = vim.api.nvim_win_get_cursor(0)[2]
-  return ''
-end
-vim.api.nvim_win_set_cursor(0, { 2, 0 })
-vim.api.nvim_feedkeys(vim.keycode('A<C-r>=v:lua._units_eol(11)<CR><C-r>=v:lua._units_eol(6)<CR><Esc>'), 'tx', false)
-check('showDocument at the end of the line leaves the Insert cursor after the word', eol_at[1] == 11, vim.inspect(eol_at))
-check('showDocument inside the line is left where the handler put it', eol_at[2] == 6, vim.inspect(eol_at))
-vim.api.nvim_buf_delete(eol_buf, { force = true })
-_G._units_eol = nil
 vim.lsp.handlers['window/showDocument'] = orig.default
 
 -- With the sign-in under way: a fake server that opens the page and then waits, or replies.
@@ -5774,7 +5531,7 @@ do
   check('quiet: licensed again, errors pass', res.err ~= nil, vim.inspect(res))
   res = ask('textDocument/references')
   check('quiet: licensed again, references get their error', res.err ~= nil, vim.inspect(res))
-  -- By name: 0.11 has no diagnostic refresh handler, and a nil original leaves no key to restore from.
+  -- By name: a nil original leaves no key to restore from.
   for _, m in ipairs(refresh_methods) do vim.lsp.handlers[m] = orig_handlers[m] end
   vim.lsp.get_client_by_id = orig_get
   licensing.reset(9510)
@@ -6724,10 +6481,7 @@ end)()
       terminate = function() dispatch.on_exit(0, 15) end,
     }
   end
-  local function held(buf)
-    if vim.fn.has('nvim-0.12') == 1 then return #vim.lsp.codelens.get({ bufnr = buf }) end
-    return #vim.lsp.codelens.get(buf)
-  end
+  local function held(buf) return #vim.lsp.codelens.get({ bufnr = buf }) end
 
   local root = vim.fs.normalize(vim.fn.tempname() .. '-lens-race')
   vim.fn.mkdir(root, 'p')
@@ -6772,7 +6526,7 @@ end)()
   check("lenses asked for again: none of the keys' requests is cancelled", #own_ids == 2 and #own_cancelled == 0,
     vim.inspect({ own_ids, state.cancelled_ids }))
   -- On 0.13 each race's second refresh cancels at least the first one's request, more when a
-  -- refresh of the race before is still out. 0.11 and 0.12 cancel no lens request.
+  -- refresh of the race before is still out. 0.12 cancels no lens request.
   local cancelled = state.cancelled - was_cancelled
   check('lenses asked for again: 0.13 still cancels its own stale requests',
     vim.fn.has('nvim-0.13') == 1 and cancelled >= 2 or vim.fn.has('nvim-0.13') == 0 and cancelled == 0, cancelled)
@@ -6798,19 +6552,12 @@ end)()
 -- ---------------------------------------------------------------------------
 -- Diagnostics from one source (NVIMLSP-11)
 -- ---------------------------------------------------------------------------
--- The server pushes to a client without `workspace/diagnostic/refresh` (Neovim 0.11) yet advertises
--- `diagnosticProvider` to it all the same, and Neovim pulls from any server that does: every
--- diagnostic showed twice, once per namespace.
-local PUBLISH = { publishDiagnostics = {} }
-check('diagnostics: pushed to a client without refresh support (0.11)',
-  client.server_pushes_diagnostics({ textDocument = PUBLISH }))
-check('diagnostics: not pushed to a client with refresh support (0.12)',
-  not client.server_pushes_diagnostics({ workspace = { diagnostics = { refreshSupport = true } }, textDocument = PUBLISH }))
-check('diagnostics: not pushed to a client that takes no pushes',
-  not client.server_pushes_diagnostics({}))
--- Advertising refresh where Neovim cannot handle it would leave the diagnostics stale instead.
-check('diagnostics: refresh is advertised exactly where Neovim handles it',
-  client.server_pushes_diagnostics(client.capabilities()) == (vim.lsp.handlers['workspace/diagnostic/refresh'] == nil))
+-- The server pushes to a client without `workspace/diagnostic/refresh` and advertises
+-- `diagnosticProvider` all the same, so Neovim 0.11 showed every diagnostic twice. Neovim takes the
+-- refresh, and the server only answers pulls.
+check('diagnostics: Neovim advertises diagnostic refresh',
+  vim.tbl_get(client.capabilities(), 'workspace', 'diagnostics', 'refreshSupport') == true)
+check('diagnostics: ...and handles it', vim.lsp.handlers['workspace/diagnostic/refresh'] ~= nil)
 
 --- Advertises pull diagnostics and records every pull.
 local function pull_server(pulls)
@@ -6842,10 +6589,8 @@ local function pull_server(pulls)
   end
 end
 
---- Starts a client with refresh support on or off, edits its buffer, and returns the client and
---- the pulls it made. The edit matters: 0.11 starts pulling on the first `didChange`, not on open,
---- which is why the report says "after editing".
-local function pulls_after_edit(refresh)
+--- Starts a client, edits its buffer, and returns the client and the pulls it made.
+local function pulls_after_edit()
   local root = fixture({ 'pom.xml', 'src/main/java/A.java' })
   vim.fn.writefile({ 'class A {}' }, root .. '/src/main/java/A.java')
   vim.cmd.edit(root .. '/src/main/java/A.java')
@@ -6854,35 +6599,26 @@ local function pulls_after_edit(refresh)
   local cfg = vim.tbl_extend('force', client.config(root, {}), {
     name = 'faux-intellij-diagnostics',
     cmd = pull_server(pulls),
-    capabilities = vim.tbl_deep_extend('force', client.capabilities(),
-      { workspace = { diagnostics = { refreshSupport = refresh } } }),
   })
   local id = vim.lsp.start(cfg, { bufnr = buf })
   local c = id and vim.lsp.get_client_by_id(id)
   vim.wait(2000, function() return c and c.initialized end)
   vim.api.nvim_buf_set_lines(buf, 0, 0, false, { '// edited' })
   -- Long enough for the didChange debounce and the pull it triggers.
-  vim.wait(refresh and 2000 or 1000, function() return #pulls > 0 end)
+  vim.wait(2000, function() return #pulls > 0 end)
   return c, pulls, function()
     stop_clients(id)
     vim.api.nvim_buf_delete(buf, { force = true })
   end
 end
 
-local pulling, pulled, stop_pulling = pulls_after_edit(true)
-check('diagnostics: a client with refresh support starts', pulling and pulling.initialized)
--- The control: without it, no pulls below could just mean the stub never gets asked.
-check('diagnostics: a client with refresh support keeps pulling', #pulled > 0, vim.inspect(pulled))
+local pulling, pulled, stop_pulling = pulls_after_edit()
+check('diagnostics: the client starts', pulling and pulling.initialized)
+check('diagnostics: the client pulls', #pulled > 0, vim.inspect(pulled))
 check('diagnostics: ...and keeps the server\'s diagnosticProvider',
   pulling and pulling.server_capabilities.diagnosticProvider ~= nil)
 stop_pulling()
 
-local pushed_to, pulled_anyway, stop_pushed = pulls_after_edit(false)
-check('diagnostics: a client without refresh support starts', pushed_to and pushed_to.initialized)
-check('diagnostics: a client the server pushes to never pulls', #pulled_anyway == 0, vim.inspect(pulled_anyway))
-check('diagnostics: ...because it no longer sees the server\'s diagnosticProvider',
-  pushed_to and not pushed_to:supports_method('textDocument/diagnostic'))
-stop_pushed()
 
 -- NVIMLSP-18: Kotlin signature help is null after an argument in a call with no `)` yet, so the
 -- plugin asks again where the argument starts.

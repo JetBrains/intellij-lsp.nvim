@@ -805,8 +805,23 @@ local function finish_setup()
   attach_loaded_buffers()
 end
 
+--- The oldest Neovim this plugin supports. Also what `:checkhealth intellij-lsp` checks.
+M.MIN_NVIM = '0.12'
+
+--- This Neovim's version, without the build suffix: `0.11.6`, not `0.11.6+ge8b87a554f`.
+--- @return string
+function M.nvim_version()
+  local v = vim.version()
+  return ('%d.%d.%d'):format(v.major, v.minor, v.patch)
+end
+
 --- @param opts IntellijLspConfig
 function M.setup(opts)
+  if vim.fn.has('nvim-' .. M.MIN_NVIM) == 0 then
+    vim.notify(('IntelliJ LSP needs Neovim %s or newer, and this is %s. The plugin is not started.')
+      :format(M.MIN_NVIM, M.nvim_version()), vim.log.levels.ERROR)
+    return
+  end
   opts = opts or {}
   M.config = vim.tbl_extend('force', {
     license_hint = true,

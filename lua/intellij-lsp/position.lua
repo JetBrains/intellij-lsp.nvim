@@ -1,10 +1,9 @@
 --- LSP position -> byte column, on every supported Neovim.
 ---
 --- Neovim had this as `vim.lsp.util._get_line_byte_from_position`, a private function that 0.13
---- removed in favour of `vim.pos.lsp`, which 0.11 does not have. Calling the private one crashed
---- `:IntellijLspCompilationErrors` and snippet edits on 0.13. `vim.str_byteindex` with the
---- `(s, encoding, index, strict_indexing)` signature is public and the same from 0.11 on, so this is
---- the old function's body over it.
+--- removed in favour of `vim.pos.lsp`. Calling the private one crashed `:IntellijLspCompilationErrors`
+--- and snippet edits on 0.13. This is the old function's body over the public `vim.str_byteindex`,
+--- which keeps its clamp for a `character` past the end of the line.
 
 local M = {}
 

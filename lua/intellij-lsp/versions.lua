@@ -97,11 +97,9 @@ end
 
 --- The version to stamp on an edit that Neovim must not check against the buffer.
 ---
---- The spec says null, but the Neovims this plugin supports disagree on what a null looks like in
---- Lua, and each raises on the other's. 0.11 checks `version and version > 0`, so it skips `nil`
---- and fails on `vim.NIL` with "attempt to compare number with userdata". 0.12 checks
---- `version ~= vim.NIL and version > 0`, so it skips `vim.NIL` and fails on `nil`. Both skip a
---- version that is not above zero, and so does `snippet_edit.is_stale`.
+--- The spec says null, which Neovim checks as `version ~= vim.NIL and version > 0`: it skips
+--- `vim.NIL` and raises on `nil`. Zero says the same without depending on how a null looks in Lua:
+--- Neovim skips a version that is not above zero, and so does `snippet_edit.is_stale`.
 M.NO_VERSION = 0
 
 --- The version Neovim should compare against, for a version the server put on an edit.

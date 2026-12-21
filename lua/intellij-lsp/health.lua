@@ -327,8 +327,25 @@ local function check_progress(cfg)
   end
 end
 
+--- Whether this Neovim is one the plugin supports.
+--- @return boolean
+local function check_nvim_version()
+  local plugin = require('intellij-lsp')
+  local min, version = plugin.MIN_NVIM, plugin.nvim_version()
+  if vim.fn.has('nvim-' .. min) == 1 then
+    vim.health.ok('Neovim ' .. version)
+    return true
+  end
+  vim.health.error(('Neovim %s is too old: the plugin needs %s or newer'):format(version, min), {
+    'Update Neovim: https://github.com/neovim/neovim/releases',
+    'On Ubuntu 26.04 LTS, whose apt package is 0.11, use the release tarball, the AppImage or Homebrew',
+  })
+  return false
+end
+
 function M.check()
   vim.health.start('intellij-lsp')
+  if not check_nvim_version() then return end
 
   local cfg = require('intellij-lsp').config
   check_server_download(cfg)

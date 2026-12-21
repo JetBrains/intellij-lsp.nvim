@@ -169,9 +169,7 @@ check('import and indexing finished', ready)
 
 --- How many Run Test / Debug Test lenses Neovim holds for a buffer, i.e. shows in it.
 local function shown_test_lenses(buf)
-  local held = vim.fn.has('nvim-0.12') == 1
-    and vim.tbl_map(function(r) return r.lens end, vim.lsp.codelens.get({ bufnr = buf }))
-    or vim.lsp.codelens.get(buf)
+  local held = vim.tbl_map(function(r) return r.lens end, vim.lsp.codelens.get({ bufnr = buf }))
   local n = 0
   for _, l in ipairs(held) do
     if l.command and l.command.command == 'intellij.jvm.runTest' then n = n + 1 end

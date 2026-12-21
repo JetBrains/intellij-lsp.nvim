@@ -21,8 +21,13 @@ A thin Neovim client for the `intellij-server` bundle. It gives Java and
 Kotlin indexing, navigation, diagnostics, completion, running and debugging
 from a single server.
 
-Requires Neovim 0.11+, and about 2 GB of free memory for the server (more while
+Requires Neovim 0.12+, and about 2 GB of free memory for the server (more while
 a Maven or Gradle import runs beside it).
+
+The plugin supports the latest Neovim release and the one before it, today
+0.13 and 0.12, the same pair nvim-dap supports. On Ubuntu 26.04 LTS, whose apt
+package is 0.11, install Neovim from the release tarball or AppImage
+(https://github.com/neovim/neovim/releases) or from Homebrew.
 
 See |README.md| in this plugin's directory for the full manual, including
 extended rationale for each behaviour. This help file covers setup,
@@ -731,6 +736,7 @@ keymaps.
 
 Run `:checkhealth intellij-lsp` to check:
 
+    - whether this Neovim is 0.12 or newer
     - whether a downloaded server bundle is cached
     - whether the server binary exists and is executable
     - the bundled JBR and server version
