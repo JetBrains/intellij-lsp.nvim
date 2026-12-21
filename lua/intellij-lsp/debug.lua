@@ -274,7 +274,7 @@ local EVAL_ERROR_SENTINELS = {
 -- -------------------------------------------------------------------------------------------------
 
 --- nvim-dap already places its own `DapStopped` sign (linehl = 'debugPC') on the real execution
---- line; theme/groups.lua colours that group to match IntelliJ. nvim-dap has no separate highlight
+--- line. nvim-dap has no separate highlight
 --- for "a non-top frame previewed from the call stack", so that half is this module's own concern:
 --- one extmark, moved to the previewed source line and cleared once nothing but the top frame is
 --- shown.
@@ -289,10 +289,8 @@ local panel_row_ns = vim.api.nvim_create_namespace('intellij-lsp.debug.panel_row
 --- is no real tree widget), so without these every row is one undifferentiated colour and a
 --- watch's name is not visually distinct from its value.
 ---
---- Defined here rather than in theme/groups.lua, and for the same reason as
---- IntellijLspReferenceMatch in references.lua: the panel must be legible for a user who never
---- opted into the bundled colorscheme, so these link to groups every Neovim colorscheme defines,
---- with `default = true` so a user override or a `:colorscheme` switch always wins.
+--- These link to groups every Neovim colorscheme defines, with `default = true` so a user
+--- override or a `:colorscheme` switch always wins.
 ---
 --- Link targets follow the IntelliJ debugger tree's own colouring: the value name uses a reddish
 --- accent distinct from plain text -- `Identifier` is the wrong analogue since IntelliJ

@@ -118,9 +118,6 @@ local M = {}
 --- @field decompiler boolean|nil   open `jar:`/`jrt:` URIs as decompiled source (default true)
 --- @field rename_files boolean|nil register `:IntellijLspRename`, which updates references before
 ---                                 moving a file on disk (default false)
---- @field colorscheme boolean|nil  apply the bundled "islands-dark" scheme, a port of IntelliJ's
----                                 default dark editor scheme, unless you already chose one
----                                 (default true)
 --- @field nowrap boolean|nil       set 'nowrap', so a long line scrolls right instead of wrapping,
 ---                                 like IntelliJ's default (default false)
 --- @field progress boolean|'auto'|nil  report import and indexing phase in the message area, on one
@@ -837,7 +834,6 @@ function M.setup(opts)
     intellij_extensions = true,
     decompiler = true,
     rename_files = false,
-    colorscheme = true,
     nowrap = false,
     progress = 'auto',
     build_output = 'on_failure',
@@ -870,13 +866,6 @@ function M.setup(opts)
     for _, key in ipairs({ 'region', 'data_sharing', 'accept_eula' }) do
       if #consent.validate({ [key] = M.config[key] }) > 0 then M.config[key] = nil end
     end
-  end
-
-  -- Applied before the server_path check so that a misconfigured server still leaves you with the
-  -- colours you asked for. On by default, but yields to a scheme already in effect: setup() usually
-  -- runs from a plugin spec, which may execute after the user's own `:colorscheme` line.
-  if M.config.colorscheme then
-    require('intellij-lsp.theme').enable()
   end
 
   if M.config.nowrap then

@@ -22,9 +22,8 @@ of the box matters, but never at the cost of overriding or breaking what they al
 change has to work for someone with a minimal config and for someone with a heavy one.
 
 - **Never overwrite a choice the user made.** Change a global option only while the user has not
-  set it (`nvim_get_option_info2(...).was_set`, as `theme.lua` does for 'termguicolors').
-  Append to list options instead of assigning (`setup_completeopt`). Apply the bundled colorscheme only when no other is active
-  (`vim.g.colors_name`).
+  set it (`nvim_get_option_info2(...).was_set`). Append to list options instead of assigning
+  (`setup_completeopt`).
 - **Scope everything to what the plugin serves.** Keymaps are buffer-local to the buffers this
   server attaches to (so `grr` elsewhere keeps the user's own LSP), and new maps hang off the
   configurable prefix in `keymaps.lua`, never a bare key in the user's namespace.
@@ -59,7 +58,6 @@ The latest release and the one before it, the same pair nvim-dap supports: today
 
 ```
 plugin/intellij-lsp.lua      guard only; nothing starts until require('intellij-lsp').setup()
-colors/islands-dark.lua      :colorscheme entry point, delegates to intellij-lsp.theme
 doc/intellij-lsp.txt         :help file
 lua/intellij-lsp/
   init.lua                   setup(), config defaults, the IntellijLspConfig type, user commands
@@ -83,7 +81,6 @@ lua/intellij-lsp/
   markdown.lua, entities.lua hover layout and HTML-entity decoding
   snippet_edit.lua           SnippetTextEdit inside workspace/applyEdit
   templates.lua, workspace.lua, select.lua, keymaps.lua, health.lua
-  theme.lua, theme/          the bundled Islands Dark colorscheme
 test/                        headless test scripts (see Testing)
 cog.toml                     Conventional Commits rules for cocogitto (CI)
 .githooks/commit-msg         opt-in local commit message check; no install needed
@@ -171,7 +168,6 @@ Server-free suites, run in CI on every PR (0.12.x, 0.13.x, nightly as non-blocki
 nvim --headless -u NONE -l test/units.lua         # pure logic: launch, eula, client fixes, ...
 nvim --headless -u NONE -l test/debug_panel.lua   # stand-in nvim-dap session
 nvim --headless -u NONE -l test/references.lua
-nvim --headless -u NONE -l test/theme.lua
 ```
 
 Server suites, which need a real bundle and a licensed machine, so they run locally only:
