@@ -45,7 +45,7 @@ else
   vim.fn.writefile({
     'plugins { id "java" }',
     'repositories { mavenCentral() }',
-    'java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }',
+    'tasks.withType(JavaCompile).configureEach { options.release = 17 }',
     'dependencies {',
     '  testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"',
     '  testRuntimeOnly "org.junit.platform:junit-platform-launcher"',

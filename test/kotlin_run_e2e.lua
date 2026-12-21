@@ -60,7 +60,8 @@ else
   vim.fn.writefile({
     'plugins { kotlin("jvm") version "2.2.21" }',
     'repositories { mavenCentral() }',
-    'kotlin { jvmToolchain(17) }',
+    'kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }',
+    'tasks.withType<JavaCompile> { options.release = 17 }',
   }, root .. '/build.gradle.kts')
 end
 local FILES = {
