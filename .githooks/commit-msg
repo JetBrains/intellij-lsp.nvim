@@ -1,0 +1,65 @@
+#!/bin/sh
+# Conventional Commits check for the commit message, before the commit is made. Opt-in, per clone:
+#
+#   ln -s ../../.githooks/commit-msg .git/hooks/commit-msg
+#
+# With cocogitto (`cog`) on PATH this runs `cog verify`, the same check CI runs. Without it, a
+# built-in check of the header covers the common mistakes, so nothing has to be installed. CI
+# (.github/workflows/commits.yml) is the real gate either way, and runs this same file on every
+# commit and the pull request title.
+#
+# Keep TYPES in step with cog.toml: cocogitto's default types.
+TYPES='feat|fix|build|chore|ci|docs|style|refactor|perf|test|revert'
+
+msg_file=$1
+header=$(git stripspace --strip-comments < "$msg_file" | sed -n '1p')
+
+# No merge commits: history stays linear. `git merge` and a merging `git pull` run this hook too.
+if [ -f "$(git rev-parse --git-path MERGE_HEAD)" ]; then
+  cat >&2 <<EOF
+commit-msg: merge commits are not allowed; rebase instead:
+
+  git merge --abort
+  git rebase origin/main      (or: git pull --rebase)
+EOF
+  exit 1
+fi
+
+# Squashed before merge; CI still rejects a fixup that gets pushed.
+case $header in
+  'fixup! '* | 'squash! '* | 'amend! '*) exit 0 ;;
+esac
+
+# Our own rule on top of the spec, which leaves case open: the description starts lowercase,
+# `feat: add x`, not `feat: Add x`. cocogitto has no case rule, so this runs with or without it.
+if printf '%s\n' "$header" | grep -Eq '^[^:]+: [[:upper:]]'; then
+  cat >&2 <<EOF
+commit-msg: start the description with a lowercase letter:
+
+  $header
+
+For example \`fix: keep the menu open\`, not \`fix: Keep the menu open\`.
+Your message is in .git/COMMIT_EDITMSG. To commit anyway: git commit --no-verify
+EOF
+  exit 1
+fi
+
+if command -v cog > /dev/null 2>&1; then
+  exec cog verify --ignore-fixup-commits --file "$msg_file"
+fi
+
+if printf '%s\n' "$header" | grep -Eq "^($TYPES)(\([^()]+\))?!?: [^[:space:]]"; then
+  exit 0
+fi
+
+cat >&2 <<EOF
+commit-msg: not a Conventional Commits header (https://www.conventionalcommits.org/en/v1.0.0/):
+
+  $header
+
+Expected \`type(optional-scope)!: description\`, with type one of:
+  $(echo "$TYPES" | sed 's/|/, /g')
+\`!\` marks a breaking change; describe it in a \`BREAKING CHANGE:\` footer.
+Your message is in .git/COMMIT_EDITMSG. To commit anyway: git commit --no-verify
+EOF
+exit 1

@@ -1,0 +1,64 @@
+name: Commits
+
+# Conventional Commits, with cocogitto and the rules in cog.toml, plus the repo's own lowercase
+# rule from .githooks/commit-msg. Only the pull request's own commits are checked, never older
+# history. The repo allows rebase merges (each commit lands as written) and squash merges (the
+# title becomes the commit), so the title is checked too.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conventional:
+    name: Conventional Commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          # The pull request's head, not the merge commit GitHub creates for it.
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: No merge commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          merges=$(git log --merges --format='%h %s' "$BASE..$HEAD")
+          if [ -n "$merges" ]; then
+            printf '::error::merge commits are not allowed; rebase the branch onto main instead:\n%s\n' "$merges"
+            exit 1
+          fi
+
+      # Also rejects fixup!/squash! commits, which the local hook lets through.
+      - name: Commits (cocogitto)
+        uses: cocogitto/cocogitto-action@v4.1.0
+        with:
+          command: check
+          args: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+
+      # The local hook, which adds the lowercase rule; the action left `cog` on PATH, so the hook
+      # runs `cog verify` too. The title goes through an environment variable, never into the
+      # script text: a pull request from a fork controls it.
+      - name: Commits and title (commit-msg hook)
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          status=0
+          printf '%s\n' "$TITLE" > "$RUNNER_TEMP/msg"
+          sh .githooks/commit-msg "$RUNNER_TEMP/msg" || { echo "::error::pull request title"; status=1; }
+          for sha in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            git log -1 --format=%B "$sha" > "$RUNNER_TEMP/msg"
+            sh .githooks/commit-msg "$RUNNER_TEMP/msg" || { echo "::error::$(git log -1 --format='%h %s' "$sha")"; status=1; }
+          done
+          exit $status
