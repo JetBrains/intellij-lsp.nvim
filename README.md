@@ -171,8 +171,8 @@ require('intellij-lsp').setup({
 
   -- Run, debug --------------------------------------------------------------
   run = true,                     -- run the main class at the cursor (needs nvim-dap)
-  test = true,                    -- run and debug tests: lenses, <leader>rt / <leader>dt, results (needs run)
-  debug = true,                   -- breakpoints, stepping, debug panel (needs run and nvim-dap)
+  test = true,                    -- run and debug tests: lenses, <leader>rt / :IntellijLspTestDebug, results (needs run)
+  debug = true,                   -- debug sessions and the debug panel (needs run and nvim-dap; see Debugging)
 })
 ```
 
@@ -200,7 +200,7 @@ panel mappings only inside their panel. Everything else (`CTRL-]` for definition
 The `<leader>` maps below can move to another prefix if they clash with your own:
 
 ```lua
-keymaps = { prefix = '<localleader>' },  -- <localleader>rr, <localleader>ts, <localleader>b, ...
+keymaps = { prefix = '<localleader>' },  -- <localleader>rr, <localleader>ts, <localleader>dv, ...
 ```
 
 `keymaps = false` installs none of them; the `:IntellijLsp*` commands and the Run / Debug code
@@ -213,13 +213,63 @@ build itself, as part of the launch, so its output appears in the panel before t
 
 JUnit 4, JUnit 5 and TestNG tests, in Java and Kotlin, get a Run Test and a Debug Test lens on
 each test class and test method. `<leader>rt` (`:IntellijLspTest`) runs the test method the cursor
-is in, or the whole class when the cursor is elsewhere in it. `<leader>dt`
-(`:IntellijLspTestDebug`) does the same under the debugger, so breakpoints hit.
+is in, or the whole class when the cursor is elsewhere in it. `:IntellijLspTestDebug` does the
+same under the debugger, so breakpoints hit.
 
 The tests run on IntelliJ's own test runner, with results in the output panel: `✓` passed,
 `✗` failed with the expected and actual values and the stack trace, `○` skipped, then a summary
 line. Failed tests also go to the quickfix list (`:copen`), each on the line that asserted.
 `<leader>rT` (`:IntellijLspTestLast`) runs the last test run again.
+
+### Debugging
+
+Debugging runs on [nvim-dap](https://github.com/mfussenegger/nvim-dap), which you need installed.
+Without it there are no Run / Debug lenses, and the run and debug maps and commands say it is
+missing.
+
+**The plugin maps no keys for breakpoints or stepping.** Like nvim-dap itself, it leaves those to
+you (`:help dap-mappings`). The plugin's debug sessions are ordinary nvim-dap sessions, so the maps
+you already have for nvim-dap work on them, and `dap.continue()` with no session running offers the
+`main`s of the current file (`IntelliJ: debug com.example.Main`). If you have none yet, for example:
+
+```lua
+local dap = require('dap')
+vim.keymap.set('n', '<F5>', dap.continue, { desc = 'Debug: start / continue' })
+vim.keymap.set('n', '<F9>', dap.toggle_breakpoint, { desc = 'Debug: toggle breakpoint' })
+vim.keymap.set('n', '<F10>', dap.step_over, { desc = 'Debug: step over' })
+vim.keymap.set('n', '<F11>', dap.step_into, { desc = 'Debug: step into' })
+vim.keymap.set('n', '<F12>', dap.step_out, { desc = 'Debug: step out' })
+vim.keymap.set('n', '<leader>B', function() dap.set_breakpoint(vim.fn.input('Condition: ')) end,
+  { desc = 'Debug: conditional breakpoint' })
+```
+
+What the plugin adds on top of nvim-dap are commands, which it does not map either:
+
+| Command | Action |
+|---|---|
+| `:IntellijLspDebug` | debug the main at the cursor, as `<leader>rr` picks it |
+| `:IntellijLspTestDebug` | debug the test at the cursor, with results in the output panel |
+| `:IntellijLspDebugEvaluate [expr]` | evaluate in the paused frame: `expr`, else the Visual selection, else the expression at the cursor |
+| `:IntellijLspDebugWatch [expr]` | add a watch to the debug panel, picked the same way |
+| `:IntellijLspDebugPanel` | open the debug panel (call stack, locals, watches) |
+| `:IntellijLspRunStop` | stop the session, or a test run still waiting on the server |
+
+To map them only where the server runs, use the plugin's `on_attach`:
+
+```lua
+require('intellij-lsp').setup({
+  on_attach = function(_, bufnr)
+    local function map(modes, lhs, cmd, desc)
+      vim.keymap.set(modes, lhs, '<Cmd>' .. cmd .. '<CR>', { buffer = bufnr, desc = desc })
+    end
+    map('n', '<leader>dm', 'IntellijLspDebug', 'Debug the main at the cursor')
+    map('n', '<leader>dt', 'IntellijLspTestDebug', 'Debug the test at the cursor')
+    map({ 'n', 'x' }, '<leader>de', 'IntellijLspDebugEvaluate', 'Evaluate')
+    map({ 'n', 'x' }, '<leader>dw', 'IntellijLspDebugWatch', 'Watch')
+    map('n', '<leader>dv', 'IntellijLspDebugPanel', 'Debug panel')
+  end,
+})
+```
 
 ### In a Java or Kotlin buffer
 
@@ -235,18 +285,8 @@ line. Failed tests also go to the quickfix list (`:copen`), each on the line tha
 | `gra` | IntelliJ's intentions and quick fixes; variants and live templates are handled in place |
 | `<leader>rr` | run the main at the cursor: of its class, else the file's top-level Kotlin `main` |
 | `<leader>rl` | run the code lens on the current line (Run / Debug above a `main`, Run Test / Debug Test above a test) |
-| `<leader>rd` | debug the main at the cursor, as `<leader>rr` picks it |
 | `<leader>rt` | run the test at the cursor: the test method around it, else its class |
-| `<leader>dt` | debug the test at the cursor |
 | `<leader>rT` | run the last test run again |
-| `<leader>b` | toggle a breakpoint on this line |
-| `<leader>B` | breakpoint with a condition |
-| `<leader>dc` | continue |
-| `<leader>dn` / `<leader>di` / `<leader>do` | step over / into / out |
-| `<leader>dq` | stop the debug session |
-| `<leader>de` | evaluate the expression at the cursor (works on a visual selection too) |
-| `<leader>dw` | watch the expression at the cursor |
-| `<leader>dv` | open the debug panel (call stack, locals, watches) |
 
 ### Reference list (`grr`)
 
@@ -268,7 +308,7 @@ default); with it off, those rows are listed but cannot be opened.
 | `<C-c>` | stop the build, or the running program |
 | `q` / `<Esc>` | close the panel; the program keeps running |
 
-### Debug panel (`<leader>dv`)
+### Debug panel (`:IntellijLspDebugPanel`)
 
 | Key | Action |
 |---|---|
@@ -280,3 +320,6 @@ default); with it off, those rows are listed but cannot be opened.
 | `w` | add a watch (prompts) |
 | `dd` | remove the watch under the cursor |
 | `q` / `<Esc>` | close the panel |
+
+A frame further up the stack, previewed from the panel, is highlighted with `IntellijLspDebugFrame`
+(linked to `CursorLine`); the line the program stopped on keeps nvim-dap's own `debugPC`.

@@ -3660,12 +3660,9 @@ else
   local local_buf = vim.api.nvim_create_buf(false, true)
   local localleader_cfg = { keymaps = { prefix = '<localleader>' } }
   editor.setup_keymaps(ed_client, local_buf, localleader_cfg)
-  require('intellij-lsp.debug').set_keymaps(local_buf, require('intellij-lsp.keymaps').prefix(localleader_cfg))
   local lhss = {}
   for _, m in ipairs(vim.api.nvim_buf_get_keymap(local_buf, 'n')) do lhss[m.lhs] = true end
   check('localleader prefix: hierarchy maps', lhss[',ts'] and lhss[',tu'] and lhss[',ci'] and lhss[',co'] and lhss[',ws'],
-    vim.inspect(vim.tbl_keys(lhss)))
-  check('localleader prefix: debug maps', lhss[',b'] and lhss[',B'] and lhss[',rd'] and lhss[',dc'] and lhss[',dv'],
     vim.inspect(vim.tbl_keys(lhss)))
   check('localleader prefix: nothing under <leader>', not vim.iter(vim.tbl_keys(lhss)):any(function(l) return l:sub(1, 1) == '_' end),
     vim.inspect(vim.tbl_keys(lhss)))
@@ -3685,8 +3682,7 @@ do
   check('keymaps prefix defaults to <leader>', km.prefix({}) == '<leader>' and km.prefix({ keymaps = true }) == '<leader>')
   check('keymaps prefix override', km.prefix({ keymaps = { prefix = '<localleader>' } }) == '<localleader>')
   check('keymaps table without prefix keeps <leader>', km.prefix({ keymaps = {} }) == '<leader>')
-  check('keymaps = false has no prefix', km.prefix({ keymaps = false }) == nil and km.lhs('rd', { keymaps = false }) == nil)
-  check('keymaps lhs names the map', km.lhs('rd', { keymaps = { prefix = '<localleader>' } }) == '<localleader>rd')
+  check('keymaps = false has no prefix', km.prefix({ keymaps = false }) == nil)
   check('keymaps validate accepts good values', km.validate(nil) == nil and km.validate(true) == nil
     and km.validate(false) == nil and km.validate({ prefix = '<localleader>' }) == nil)
   check('keymaps validate rejects a string', km.validate('<localleader>') ~= nil)
@@ -6019,6 +6015,26 @@ end)()
   run_mod.setup()
   debug_mod.setup()
 
+  -- NVIMLSP-35: the debug actions are commands for the user to map, and attaching maps none of them.
+  local cmds = vim.api.nvim_get_commands({})
+  check('debug commands: debug, evaluate, watch and the panel', cmds.IntellijLspDebug and cmds.IntellijLspDebugEvaluate
+    and cmds.IntellijLspDebugWatch and cmds.IntellijLspDebugPanel and cmds.IntellijLspDebugEvaluate.nargs == '?')
+  vim.cmd('enew')
+  local attach_buf = vim.api.nvim_get_current_buf()
+  local attach_stub = { id = 4244, supports_method = function(_, m) return m == 'textDocument/codeLens' end }
+  local attached = pcall(require('intellij-lsp.client').config('/tmp/ijtest', { run = true, debug = true, test = true }).on_attach,
+    attach_stub, attach_buf)
+  local debug_maps = {}
+  for _, mode in ipairs({ 'n', 'x' }) do
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(attach_buf, mode)) do
+      if (m.desc or ''):find('debug', 1, true) or (m.desc or ''):find('evaluate', 1, true) or (m.desc or ''):find('watch', 1, true) then
+        debug_maps[#debug_maps + 1] = m.lhs
+      end
+    end
+  end
+  check('attaching maps no debug keys in a Java buffer', attached and #debug_maps == 0, vim.inspect(debug_maps))
+  check('the run maps are still there', vim.fn.maparg('<leader>rr', 'n', false, true).buffer == 1)
+
   local seen = {} --- @type { root: string, method: string, command: string|nil }[]
   local function project(name)
     local root = vim.fs.normalize(vim.fn.tempname() .. '-' .. name)
@@ -6476,6 +6492,102 @@ end)()
 
   stop_clients(id)
   for _, b in pairs(bufs) do vim.api.nvim_buf_delete(b, { force = true }) end
+  package.loaded['dap'] = nil
+  package.loaded['intellij-lsp.run'] = saved_run
+end)()
+
+-- ---------------------------------------------------------------------------
+-- The user's own dap.continue() starts a debug session here (NVIMLSP-35)
+-- ---------------------------------------------------------------------------
+-- The plugin maps no breakpoint or stepping keys; nvim-dap's own do that. So that its continue can
+-- also start a session, the plugin registers a configuration provider, as nvim-jdtls does, offering
+-- the buffer's mains from their Run lenses.
+;(function()
+  local listeners = {}
+  for _, phase in ipairs({ 'before', 'after' }) do
+    listeners[phase] = setmetatable({}, { __index = function(t, k) t[k] = {}; return t[k] end })
+  end
+  listeners.on_session = {}
+  package.loaded['dap'] = { listeners = listeners, adapters = {}, providers = { configs = {} },
+    run = function() end, session = function() return nil end }
+  local saved_run = package.loaded['intellij-lsp.run']
+  package.loaded['intellij-lsp.run'] = nil
+  local run_mod = require('intellij-lsp.run')
+  run_mod.setup()
+
+  local provider = package.loaded['dap'].providers.configs[run_mod.PROVIDER_ID]
+  check('dap provider: registered under the plugin name', type(provider) == 'function')
+  check("dap provider: the adapter is registered too", type(package.loaded['dap'].adapters[run_mod.ADAPTER_ID]) == 'function')
+
+  local function lens(cmd, main, line)
+    return { range = { start = { line = line, character = 0 }, ['end'] = { line = line, character = 4 } },
+      command = { title = cmd, command = 'intellij.jvm.runMain', arguments = { { mainClass = main, noDebug = cmd == 'Run' } } } }
+  end
+  local lenses = {
+    lens('Run', 'p.Main', 2), lens('Debug', 'p.Main', 2),
+    lens('Run', 'p.MainKt', 9), lens('Debug', 'p.MainKt', 9),
+    { range = { start = { line = 12, character = 0 }, ['end'] = { line = 12, character = 4 } },
+      command = { title = 'Run Test', command = 'intellij.jvm.runTest', arguments = { {} } } },
+  }
+  local configs = run_mod._configs_from_lenses(lenses, { id = 7 }, '/p/Main.java')
+  check('dap provider: one debug configuration per main, tests left out', #configs == 2
+    and configs[1].mainClass == 'p.Main' and configs[2].mainClass == 'p.MainKt', vim.inspect(configs))
+  local first = configs[1] or {}
+  check('dap provider: the fields a Debug lens launches with', first.type == run_mod.ADAPTER_ID
+    and first.request == 'launch' and first.noDebug == false and first.tool == 'java'
+    and first.file == '/p/Main.java' and first.console == 'internalConsole' and first.intellijClientId == 7
+    and first.name == 'IntelliJ: debug p.Main', vim.inspect(first))
+  check('dap provider: nothing for a buffer without a server', vim.deep_equal(provider(vim.api.nvim_create_buf(false, true)), {}))
+
+  -- Through nvim-dap's own calling convention: inside a coroutine, waiting on the lens request.
+  local plugin = require('intellij-lsp')
+  local client_mod = require('intellij-lsp.client')
+  local saved_get_clients, saved_request_lenses, saved_debug = vim.lsp.get_clients, client_mod.request_lenses, plugin.config.debug
+  local fake = { id = 9, supports_method = function() return true end }
+  vim.lsp.get_clients = function() return { fake } end
+  client_mod.request_lenses = function(_, _, cb) cb(nil, lenses); return true end
+  local function offered()
+    local got
+    coroutine.wrap(function() got = provider(vim.api.nvim_create_buf(false, true)) end)()
+    vim.wait(1000, function() return got ~= nil end)
+    return got
+  end
+  plugin.config.debug = true
+  local got = offered() or {}
+  check('dap provider: in a coroutine, offers the mains the server lenses', #got == 2 and got[1].intellijClientId == 9, vim.inspect(got))
+  plugin.config.debug = false
+  check('dap provider: offers nothing with debug = false', vim.deep_equal(offered(), {}))
+  check('dap provider: offers nothing outside a coroutine', vim.deep_equal(provider(0), {}))
+  vim.lsp.get_clients, client_mod.request_lenses, plugin.config.debug = saved_get_clients, saved_request_lenses, saved_debug
+
+  -- :checkhealth says whether nvim-dap is there and new enough.
+  local health = require('intellij-lsp.health')
+  local saved_health = vim.health
+  local said = {}
+  vim.health = setmetatable({}, { __index = function(_, level)
+    return function(msg) said[#said + 1] = level .. ': ' .. msg end
+  end })
+  local function report(cfg)
+    said = {}
+    health._check_debugging(cfg)
+    return table.concat(said, '\n')
+  end
+  local r = report({ run = true, debug = true })
+  check('health: nvim-dap with providers is ok', r:match('^ok: run and debug') ~= nil, r)
+  package.loaded['dap'].providers = nil
+  r = report({ run = true, debug = true })
+  check('health: an nvim-dap without providers warns', r:match('^warn: .*0%.8') ~= nil or r:match('^warn: debug') ~= nil, r)
+  local saved_dap = package.loaded['dap']
+  package.loaded['dap'] = nil
+  local saved_preload = package.preload['dap']
+  package.preload['dap'] = function() error('not installed') end
+  r = report({ run = true, debug = true })
+  check('health: no nvim-dap warns', r:match('^warn: run and debug: nvim%-dap is not installed') ~= nil, r)
+  r = report({ run = false })
+  check('health: run = false says so', r:match('^info: run and debug: off') ~= nil, r)
+  package.preload['dap'], package.loaded['dap'] = saved_preload, saved_dap
+  vim.health = saved_health
+
   package.loaded['dap'] = nil
   package.loaded['intellij-lsp.run'] = saved_run
 end)()

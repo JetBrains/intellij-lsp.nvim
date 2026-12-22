@@ -508,7 +508,7 @@ on_attach                                             *intellij-lsp-on_attach*
 
 keymaps                                                 *intellij-lsp-keymaps*
     Install the buffer-local <leader> maps for type and call hierarchy,
-    workspace symbol search, running and debugging (see
+    workspace symbol search and running (see
     |intellij-lsp-navigation| and |intellij-lsp-run-debug|). A table moves
     all of them under another prefix, for when they clash with your own
     <leader> maps: >lua
@@ -568,12 +568,13 @@ run
 
 test
     Run and debug JVM tests: the Run Test / Debug Test code lenses,
-    <leader>rt and <leader>dt for the test at the cursor, <leader>rT to
+    <leader>rt and `:IntellijLspTestDebug` for the test at the cursor, <leader>rT to
     run the last one again. Needs `run` and nvim-dap. Default: true.
 
 debug
-    Breakpoints, stepping, and a stack-and-variables panel. Needs `run`
-    and nvim-dap. Default: true.
+    Debug sessions, the Debug code lenses, and a stack-and-variables
+    panel. Breakpoints and stepping are nvim-dap's own; map them yourself
+    (|intellij-lsp-debugging|). Needs `run` and nvim-dap. Default: true.
 
 ==============================================================================
 5. Commands                                            *intellij-lsp-commands*
@@ -628,17 +629,13 @@ debug
 :IntellijLspTestDebug            Debug the test at the cursor.
 :IntellijLspTestLast             Run the last test run again.
 :IntellijLspDebug                Debug the main at the cursor.
-:IntellijLspDebugStop            End the debug session.
-:IntellijLspBreakpointToggle      Set a breakpoint on this line.
-:IntellijLspBreakpointCondition   Set a conditional breakpoint on this line.
-:IntellijLspBreakpointClearAll    Clear every breakpoint.
-:IntellijLspBreakpointList        List breakpoints in the quickfix window.
-:IntellijLspDebugContinue         Continue a suspended program.
-:IntellijLspDebugStepOver         Step over.
-:IntellijLspDebugStepInto         Step into.
-:IntellijLspDebugStepOut          Step out.
-:IntellijLspDebugEvaluate [expr]  Evaluate in the current frame.
-:IntellijLspDebugWatch [expr]     Watch an expression across stops.
+:IntellijLspDebugEvaluate [expr] Evaluate in the paused frame: [expr], else
+                                the Visual selection, else the expression
+                                at the cursor.
+:IntellijLspDebugWatch [expr]    Add a watch to the debug panel.
+:IntellijLspDebugPanel           Open the debug panel: call stack, locals,
+                                watches. Breakpoints and stepping are
+                                nvim-dap's (|intellij-lsp-debugging|).
 
 ==============================================================================
 6. Navigation and editing                            *intellij-lsp-navigation*
@@ -679,7 +676,7 @@ compiler itself would say, run `:IntellijLspCompilationErrors`.
 7. Running and debugging                              *intellij-lsp-run-debug*
 
 Put the cursor inside a class with a `main` method and press <leader>rr to
-run it, or <leader>rd to debug it. In Kotlin, a top-level `fun main` runs
+run it, or run `:IntellijLspDebug` to debug it. In Kotlin, a top-level `fun main` runs
 from anywhere in its file outside a class that has a `main` of its own, as
 do a `main` in an `object` and a `@JvmStatic main` in a companion object.
 Running and debugging need https://github.com/mfussenegger/nvim-dap.
@@ -687,18 +684,77 @@ Running and debugging need https://github.com/mfussenegger/nvim-dap.
     <leader>rr    run the main at the cursor
     <leader>rl    run the code lens on the current line
     <leader>rt    run the test at the cursor (the method, else its class)
-    <leader>dt    debug the test at the cursor
     <leader>rT    run the last test run again
-    <leader>b     toggle a breakpoint on this line
-    <leader>B     breakpoint with a condition
-    <leader>dc    continue
-    <leader>dn/di/do   step over / into / out
-    <leader>dq    stop the session
-    <leader>de    evaluate the expression at the cursor
-    <leader>dw    watch the expression at the cursor
 
 These follow `keymaps` like the navigation maps: another prefix moves them,
-false removes them and leaves the Run / Debug code lenses.
+false removes them and leaves the Run / Debug code lenses. Debugging has no
+maps of its own, see |intellij-lsp-debugging|.
+
+Debugging                                            *intellij-lsp-debugging*
+
+Debugging needs https://github.com/mfussenegger/nvim-dap. Without it the
+server sends no Run / Debug lenses, and the run and debug maps and
+commands report that nvim-dap is missing.
+
+The plugin maps no keys for breakpoints or stepping, and has no commands
+for them: like nvim-dap itself (|dap-mappings|), it leaves those to you.
+Its debug sessions are ordinary nvim-dap sessions, so nvim-dap's own
+functions drive them, and maps you already have for nvim-dap keep working.
+With no session running, |dap.continue()| offers the `main`s of the
+current file ("IntelliJ: debug com.example.Main"), through a configuration
+provider the plugin registers (|dap-providers-configs|). Tests are not
+offered there: debug them with `:IntellijLspTestDebug` or the Debug Test
+lens, which also collect the results.
+
+If you have no nvim-dap maps yet, for example: >lua
+
+    local dap = require('dap')
+    vim.keymap.set('n', '<F5>', dap.continue, { desc = 'Debug: start / continue' })
+    vim.keymap.set('n', '<F9>', dap.toggle_breakpoint, { desc = 'Debug: toggle breakpoint' })
+    vim.keymap.set('n', '<F10>', dap.step_over, { desc = 'Debug: step over' })
+    vim.keymap.set('n', '<F11>', dap.step_into, { desc = 'Debug: step into' })
+    vim.keymap.set('n', '<F12>', dap.step_out, { desc = 'Debug: step out' })
+    vim.keymap.set('n', '<leader>B', function()
+      dap.set_breakpoint(vim.fn.input('Condition: '))
+    end, { desc = 'Debug: conditional breakpoint' })
+<
+The plugin's own debug actions are commands, and it maps none of them in
+Java and Kotlin buffers either:
+
+    :IntellijLspDebug               debug the main at the cursor
+    :IntellijLspTestDebug           debug the test at the cursor
+    :IntellijLspDebugEvaluate [expr]
+                                    evaluate in the paused frame: [expr],
+                                    else the Visual selection, else the
+                                    expression at the cursor
+    :IntellijLspDebugWatch [expr]   add a watch to the debug panel, picked
+                                    the same way
+    :IntellijLspDebugPanel          open the debug panel
+    :IntellijLspRunStop             stop the session
+
+To map them only in buffers the server serves, use |intellij-lsp-on_attach|.
+A <Cmd> map keeps Visual mode, so evaluate and watch see the selection: >lua
+
+    require('intellij-lsp').setup({
+      on_attach = function(_, bufnr)
+        local function map(modes, lhs, cmd, desc)
+          vim.keymap.set(modes, lhs, '<Cmd>' .. cmd .. '<CR>',
+            { buffer = bufnr, desc = desc })
+        end
+        map('n', '<leader>dm', 'IntellijLspDebug', 'Debug the main at the cursor')
+        map('n', '<leader>dt', 'IntellijLspTestDebug', 'Debug the test at the cursor')
+        map({ 'n', 'x' }, '<leader>de', 'IntellijLspDebugEvaluate', 'Evaluate')
+        map({ 'n', 'x' }, '<leader>dw', 'IntellijLspDebugWatch', 'Watch')
+        map('n', '<leader>dv', 'IntellijLspDebugPanel', 'Debug panel')
+      end,
+    })
+<
+The debug panel (`:IntellijLspDebugPanel`) shows the call
+stack, the top frame's locals and your watches. Inside it, c / n / i / o
+continue and step, e evaluates, w adds a watch. nvim-dap highlights the
+line the program stopped on (`debugPC`); a frame further up the stack,
+previewed from the panel, is highlighted with `IntellijLspDebugFrame`
+(linked to `CursorLine` by default).
 
 The server builds before every launch, with the project's build tool, and
 streams that build into the panel ahead of the program's output.
@@ -737,6 +793,9 @@ Run `:checkhealth intellij-lsp` to check:
     - the server's own verdict on the last import, folder by folder, and
       any folder it could not import (two build systems side by side,
       no build file, ...)
+    - who does completion: the plugin, a completion plugin, or nobody
+    - whether nvim-dap is installed for running and debugging, and new
+      enough for |dap.continue()| to offer the file's `main`s
 
 ==============================================================================
 9. Troubleshooting                              *intellij-lsp-troubleshooting*

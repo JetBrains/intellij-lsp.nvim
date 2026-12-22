@@ -359,6 +359,33 @@ local function check_completion(cfg)
   end
 end
 
+--- Says whether running and debugging can work. Without nvim-dap the server sends no Run / Debug
+--- lenses, which looks like the feature is broken rather than missing a dependency.
+--- @param cfg table
+local function check_debugging(cfg)
+  if cfg.run == false then
+    vim.health.info('run and debug: off (run = false)')
+    return
+  end
+  local ok, dap = pcall(require, 'dap')
+  if not ok then
+    vim.health.warn('run and debug: nvim-dap is not installed, so there are no Run / Debug lenses', {
+      'Install https://github.com/mfussenegger/nvim-dap, or set run = false',
+    })
+    return
+  end
+  if cfg.debug == false then
+    vim.health.ok('run: nvim-dap found; debug = false')
+  elseif not (dap.providers and dap.providers.configs) then
+    vim.health.warn('debug: this nvim-dap has no configuration providers, so dap.continue() does not offer'
+      .. ' the mains of the file', { 'Update nvim-dap to 0.8 or newer; :IntellijLspDebug and the lenses work either way' })
+  else
+    vim.health.ok('run and debug: nvim-dap found; breakpoints and stepping use your nvim-dap maps'
+      .. ' (:h intellij-lsp-debugging)')
+  end
+end
+M._check_debugging = check_debugging
+
 --- Whether this Neovim is one the plugin supports.
 --- @return boolean
 local function check_nvim_version()
@@ -389,6 +416,7 @@ function M.check()
   check_running_clients()
   check_progress(cfg)
   check_completion(cfg)
+  check_debugging(cfg)
 end
 
 return M

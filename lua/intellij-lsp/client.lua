@@ -1451,13 +1451,6 @@ function M.config(root_dir, cfg, consent)
           end
         end
 
-        -- Nested under the `run` check rather than beside it: debugging is the same launch path with
-        -- `noDebug` flipped, so with running disabled there is no adapter for these to drive. The
-        -- breakpoint maps come along with the stepping maps because a breakpoint you cannot reach is
-        -- worse than no keymap at all.
-        if prefix and cfg.debug ~= false then
-          require('intellij-lsp.debug').set_keymaps(bufnr, prefix)
-        end
       end
 
       M.run_user_on_attach(cfg, client, bufnr)

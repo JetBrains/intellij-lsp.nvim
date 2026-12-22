@@ -332,7 +332,7 @@ if debug_main then
     and panel_text():find('Hello, world!', 1, true) ~= nil,
     tostring(exit_code) .. '\n' .. panel_text())
 
-  -- `<leader>rd` on `main` again, from the editor window, with the ended session's panel and the
+  -- `:IntellijLspDebug` on `main` again, from the editor window, with the ended session's panel and the
   -- output still open (NVIMLSP-21).
   terminated, exit_code = 0, nil
   vim.api.nvim_set_current_win(editor)
@@ -342,6 +342,29 @@ if debug_main then
   local at_stop = { editor = 5, focus = true, panel = true, output = true }
   check('debug main, twice: each stop shows in the editor window, the panel and the output in their own',
     vim.deep_equal(layouts, { at_stop, at_stop }), vim.inspect(layouts))
+
+  -- nvim-dap's own continue, with no session: what a user with nothing but nvim-dap maps presses.
+  -- The plugin's configuration provider offers the file's main (NVIMLSP-35). nvim-dap launches a
+  -- lone configuration without asking; with several, the picker is answered with it.
+  terminated, exit_code, stopped_at = 0, nil, nil
+  vim.api.nvim_set_current_win(editor)
+  local launched
+  dap.listeners.before.launch['run_e2e_continue'] = function(session) launched = session.config.name end
+  local orig_select = vim.ui.select
+  vim.ui.select = function(items, opts, on_choice)
+    for i, item in ipairs(items) do
+      if (opts.format_item or tostring)(item):find('IntelliJ: debug com.example.Main', 1, true) then
+        return on_choice(item, i)
+      end
+    end
+    on_choice(nil, nil)
+  end
+  dap.continue()
+  local ended = vim.wait(600000, function() return terminated > 0 end, 200)
+  vim.ui.select = orig_select
+  dap.listeners.before.launch['run_e2e_continue'] = nil
+  check("dap.continue: launches the file's main", launched == 'IntelliJ: debug com.example.Main', tostring(launched))
+  check('dap.continue: the session stopped on the breakpoint and ended', ended and stopped_at == 5, tostring(stopped_at))
   dap.clear_breakpoints()
   dap.listeners.after.event_stopped['run_e2e_main'] = nil
 end
@@ -403,7 +426,7 @@ test_mod.rerun()
 r = wait_test('rerun')
 check('rerun: the same test again', r.failed == 1 and r.passed == 0, vim.inspect(r))
 
--- `<leader>dt` with a breakpoint in the method: the debugger stops there, then the test passes.
+-- `:IntellijLspTestDebug` with a breakpoint in the method: the debugger stops there, then the test passes.
 local stopped_line = nil
 dap.listeners.after.event_stopped['run_e2e'] = function(session)
   vim.defer_fn(function()

@@ -1,4 +1,15 @@
---- Breakpoints, stepping, and a locals/watch panel, on top of the session `run.lua` launches.
+--- The debug panel (call stack, locals, watches) and expression evaluation, on top of the session
+--- `run.lua` launches.
+---
+--- Breakpoints and stepping are nvim-dap's own: this module wraps and maps none of them, as no other
+--- LSP plugin does and as nvim-dap asks ("nvim-dap does not configure any mappings by default to avoid
+--- conflicts with user defined keymaps", `:h dap-mappings`). The plugin's own debug actions are
+--- commands, for the user to map, not maps in Java and Kotlin buffers (NVIMLSP-35):
+--- `:IntellijLspDebug`, `:IntellijLspDebugEvaluate`, `:IntellijLspDebugWatch`,
+--- `:IntellijLspDebugPanel`. The sessions here are ordinary nvim-dap
+--- sessions, so the user's maps for `dap.toggle_breakpoint()`, `dap.continue()`, `dap.step_over()`
+--- and the rest drive them, and `dap.continue()` with no session offers the file's mains through
+--- `run.lua`'s configuration provider.
 ---
 --- Debugging is a `run.lua` launch with `noDebug` flipped to false -- the server always starts the
 --- JVM with JDWP `suspend=y`, so a run and a debug session differ only in whether nvim-dap waits on
@@ -11,36 +22,16 @@
 local M = {}
 
 -- -------------------------------------------------------------------------------------------------
--- Breakpoints and stepping
+-- Stepping from the panel
 -- -------------------------------------------------------------------------------------------------
-
---- Toggles a plain breakpoint on the current line.
-function M.toggle_breakpoint()
-  if not (pcall(require, 'dap')) then
-    vim.notify('IntelliJ LSP: debugging requires nvim-dap (mfussenegger/nvim-dap).', vim.log.levels.ERROR)
-    return
-  end
-  require('dap').toggle_breakpoint()
-end
-
---- Sets a breakpoint with a condition, prompted for.
-function M.toggle_conditional_breakpoint()
-  if not (pcall(require, 'dap')) then
-    vim.notify('IntelliJ LSP: debugging requires nvim-dap (mfussenegger/nvim-dap).', vim.log.levels.ERROR)
-    return
-  end
-  local condition = vim.fn.input('Breakpoint condition: ')
-  if condition == '' then return end
-  require('dap').set_breakpoint(condition)
-end
 
 --- The session to step or continue, or nil with a message already shown.
 ---
---- `dap.continue()` is not safe to call unconditionally: with no session it prompts from
---- `dap.configurations`, which this plugin leaves empty on purpose, and with a session that is not
---- suspended it opens an eight-item picker offering "Terminate session" -- surprising for a keymap
---- named "continue", and fatal for a headless test. Both directions are checked here, once, so every
---- caller below gets the same guard for free.
+--- For the panel's own `c`, `n`, `i` and `o` keys only: in the plugin's buffer, so they are its to
+--- map. `dap.continue()` is not safe to call from them unconditionally: with no session it opens the
+--- configuration picker, and with a session that is not suspended an eight-item picker offering
+--- "Terminate session" -- surprising for a key named "continue", and fatal for a headless test. Both
+--- directions are checked here, once, so every key below gets the same guard.
 --- @return dap.Session|nil
 local function suspended_session()
   local ok, dap = pcall(require, 'dap')
@@ -50,9 +41,8 @@ local function suspended_session()
   end
   local session = dap.session()
   if not session then
-    local rd = require('intellij-lsp.keymaps').lhs('rd')
-    vim.notify('IntelliJ LSP: no debug session. Start one with '
-      .. (rd and (rd .. ' or ') or '') .. 'the Debug code lens above `main`.', vim.log.levels.WARN)
+    vim.notify("IntelliJ LSP: no debug session. Start one with :IntellijLspDebug, nvim-dap's continue,"
+      .. ' or the Debug code lens above `main`.', vim.log.levels.WARN)
     return nil
   end
   if not session.stopped_thread_id then
@@ -62,30 +52,24 @@ local function suspended_session()
   return session
 end
 
-function M.continue()
+local function continue()
   if suspended_session() then require('dap').continue() end
 end
 
-function M.step_over()
+local function step_over()
   if suspended_session() then require('dap').step_over() end
 end
 
-function M.step_into()
+local function step_into()
   if suspended_session() then require('dap').step_into() end
 end
 
-function M.step_out()
+local function step_out()
   if suspended_session() then require('dap').step_out() end
 end
 
---- Stops the session. Delegates to run.lua rather than nvim-dap directly, so `<leader>dq` and
---- `:IntellijLspRunStop` are one code path.
-function M.stop()
-  require('intellij-lsp.run').stop()
-end
-
 -- -------------------------------------------------------------------------------------------------
--- Cursor-expression extraction (for <leader>de / <leader>dw)
+-- Cursor-expression extraction (for :IntellijLspDebugEvaluate / :IntellijLspDebugWatch)
 -- -------------------------------------------------------------------------------------------------
 
 --- The expression under the cursor, stopping at the call the cursor points at.
@@ -276,8 +260,8 @@ local EVAL_ERROR_SENTINELS = {
 --- nvim-dap already places its own `DapStopped` sign (linehl = 'debugPC') on the real execution
 --- line. nvim-dap has no separate highlight
 --- for "a non-top frame previewed from the call stack", so that half is this module's own concern:
---- one extmark, moved to the previewed source line and cleared once nothing but the top frame is
---- shown.
+--- one extmark in `IntellijLspDebugFrame`, moved to the previewed source line and cleared once
+--- nothing but the top frame is shown. The group is the plugin's own: `Dap*` names are nvim-dap's.
 local frame_preview_ns = vim.api.nvim_create_namespace('intellij-lsp.debug.frame_preview')
 local frame_preview_buf = nil
 
@@ -304,6 +288,7 @@ local function define_highlights()
   vim.api.nvim_set_hl(0, 'IntellijLspDebugType', { link = 'Comment', default = true })
   vim.api.nvim_set_hl(0, 'IntellijLspDebugPending', { link = 'Comment', default = true })
   vim.api.nvim_set_hl(0, 'IntellijLspDebugError', { link = 'ErrorMsg', default = true })
+  vim.api.nvim_set_hl(0, 'IntellijLspDebugFrame', { link = 'CursorLine', default = true })
 end
 
 define_highlights()
@@ -328,7 +313,7 @@ local function set_frame_preview(bufnr, line)
   clear_frame_preview()
   frame_preview_buf = bufnr
   vim.api.nvim_buf_set_extmark(bufnr, frame_preview_ns, line - 1, 0, {
-    line_hl_group = 'DapStoppedFrame',
+    line_hl_group = 'IntellijLspDebugFrame',
     priority = 22,
   })
 end
@@ -955,15 +940,17 @@ local function remove_watch_under_cursor()
   M._render()
 end
 
---- Evaluates the expression under the cursor in the *source* window (not the panel), per README
---- `<leader>de`. Delegates to the same evaluate path the panel's `e` uses.
-function M.evaluate_at_cursor()
+--- Evaluates an expression in the paused frame and shows the result: `expr` when given, else the
+--- selection in Visual mode, else the expression under the cursor in the *source* window (not the
+--- panel). `:IntellijLspDebugEvaluate`, for the user to map.
+--- @param expr string|nil
+function M.evaluate_at_cursor(expr)
   local session = panel and panel.session
   if not session then
     vim.notify('IntelliJ LSP: no debug session.', vim.log.levels.WARN)
     return
   end
-  local expr = expression_for_evaluate()
+  expr = (expr ~= nil and expr ~= '') and expr or expression_for_evaluate()
   if not expr then
     vim.notify('IntelliJ LSP: no expression under the cursor.', vim.log.levels.WARN)
     return
@@ -984,13 +971,15 @@ function M.evaluate_at_cursor()
   end)
 end
 
---- Watches the expression under the cursor, per README `<leader>dw`.
-function M.watch_at_cursor()
+--- Adds a watch to the panel, picked like `evaluate_at_cursor` picks its expression.
+--- `:IntellijLspDebugWatch`, for the user to map.
+--- @param expr string|nil
+function M.watch_at_cursor(expr)
   if not panel then
     vim.notify('IntelliJ LSP: no debug session.', vim.log.levels.WARN)
     return
   end
-  local expr = expression_for_evaluate()
+  expr = (expr ~= nil and expr ~= '') and expr or expression_for_evaluate()
   if not expr then
     vim.notify('IntelliJ LSP: no expression under the cursor.', vim.log.levels.WARN)
     return
@@ -1028,10 +1017,10 @@ function M.open(opts)
     map('zo', toggle_row, 'IntelliJ: expand')
     map('zc', toggle_row, 'IntelliJ: collapse')
     map('za', toggle_row, 'IntelliJ: expand/collapse')
-    map('c', M.continue, 'IntelliJ: continue')
-    map('n', M.step_over, 'IntelliJ: step over')
-    map('i', M.step_into, 'IntelliJ: step into')
-    map('o', M.step_out, 'IntelliJ: step out')
+    map('c', continue, 'IntelliJ: continue')
+    map('n', step_over, 'IntelliJ: step over')
+    map('i', step_into, 'IntelliJ: step into')
+    map('o', step_out, 'IntelliJ: step out')
     map('e', prompt_evaluate, 'IntelliJ: evaluate an expression')
     map('w', prompt_watch, 'IntelliJ: add a watch')
     map('dd', remove_watch_under_cursor, 'IntelliJ: remove the watch under the cursor')
@@ -1053,57 +1042,21 @@ function M.open(opts)
   return win
 end
 
---- @param bufnr integer
---- @param prefix string|nil what the maps hang off, e.g. `<leader>` (the default) or `<localleader>`
-function M.set_keymaps(bufnr, prefix)
-  prefix = prefix or require('intellij-lsp.keymaps').DEFAULT_PREFIX
-  local function map(suffix, rhs, desc, modes)
-    vim.keymap.set(modes or 'n', prefix .. suffix, rhs, { buffer = bufnr, desc = desc })
-  end
-
-  map('b', M.toggle_breakpoint, 'IntelliJ: toggle a breakpoint')
-  map('B', M.toggle_conditional_breakpoint, 'IntelliJ: breakpoint with a condition')
-  map('rd', function() require('intellij-lsp.run').run_at_cursor(false) end, 'IntelliJ: debug the main at the cursor')
-  if require('intellij-lsp').config.test ~= false then
-    map('dt', function() require('intellij-lsp.test').run_at_cursor(false) end, 'IntelliJ: debug the test at the cursor')
-  end
-  map('dc', M.continue, 'IntelliJ: continue')
-  map('dn', M.step_over, 'IntelliJ: step over')
-  map('di', M.step_into, 'IntelliJ: step into')
-  map('do', M.step_out, 'IntelliJ: step out')
-  map('dq', M.stop, 'IntelliJ: stop the debug session')
-  -- Also in Visual mode, where expression_for_evaluate takes the selection. Without the `x` map the
-  -- `d` of the lhs falls through to Vim's own delete and removes the selected text.
-  map('de', M.evaluate_at_cursor, 'IntelliJ: evaluate the expression at the cursor', { 'n', 'x' })
-  map('dw', M.watch_at_cursor, 'IntelliJ: watch the expression at the cursor', { 'n', 'x' })
-  map('dv', M.open, 'IntelliJ: open the debug panel (call stack, locals, watches)')
-end
-
---- Recolors nvim-dap's breakpoint signs to IntelliJ's breakpoint-line colour.
----
---- `sign_define` always overwrites, so this does not depend on running before nvim-dap's own
---- `plugin/dap.lua` -- unlike `DapStopped` (styled through the `debugPC` group nvim-dap already
---- references), the breakpoint signs' default `linehl` is empty, so there is no group to colour;
---- they must be redefined outright. Glyphs are copied from nvim-dap's own defaults so this only
---- changes the colour, not the sign text.
-local function style_breakpoint_signs()
-  local ok = pcall(require, 'dap')
-  if not ok then return end
-  local glyphs = {
-    DapBreakpoint = '●',
-    DapBreakpointCondition = '◆',
-    DapBreakpointRejected = '○',
-    DapLogPoint = '◆',
-  }
-  for name, text in pairs(glyphs) do
-    vim.fn.sign_define(name, { text = text, texthl = 'DapBreakpointSign', linehl = 'DapBreakpointLine', numhl = '' })
-  end
-end
-
 function M.setup()
   ensure_listeners()
-  style_breakpoint_signs()
 
+  -- Commands rather than maps: the plugin maps no keys in Java and Kotlin buffers for debugging
+  -- (NVIMLSP-35), so these are what users bind. Evaluate and watch take an expression, else the
+  -- Visual selection (a `<Cmd>` map keeps Visual mode for them to read), else the one at the cursor.
+  vim.api.nvim_create_user_command('IntellijLspDebug', function() require('intellij-lsp.run').run_at_cursor(false) end, {
+    desc = 'IntelliJ: debug the main at the cursor',
+  })
+  vim.api.nvim_create_user_command('IntellijLspDebugEvaluate', function(args) M.evaluate_at_cursor(args.args) end, {
+    nargs = '?', desc = 'IntelliJ: evaluate an expression in the paused frame',
+  })
+  vim.api.nvim_create_user_command('IntellijLspDebugWatch', function(args) M.watch_at_cursor(args.args) end, {
+    nargs = '?', desc = 'IntelliJ: watch an expression in the debug panel',
+  })
   vim.api.nvim_create_user_command('IntellijLspDebugPanel', M.open, {
     desc = 'IntelliJ: open the debug panel (call stack, locals, watches)',
   })

@@ -22,15 +22,6 @@ function M.prefix(cfg)
   return M.DEFAULT_PREFIX
 end
 
---- How to name a keymap in a message: `<leader>rd`, or nil when the keymaps are off.
---- @param suffix string
---- @param cfg table|nil
---- @return string|nil
-function M.lhs(suffix, cfg)
-  local p = M.prefix(cfg)
-  return p and (p .. suffix) or nil
-end
-
 --- @param value any the `keymaps` option
 --- @return string|nil problem
 function M.validate(value)

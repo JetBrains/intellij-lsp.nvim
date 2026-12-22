@@ -147,7 +147,7 @@ name, lnum, buf = editor_state()
 check('second frame: no error', err == '', err)
 check('second frame: the editor follows', name == MAIN and lnum == 9, name .. ':' .. lnum)
 local marks = vim.api.nvim_buf_get_extmarks(buf, -1, 0, -1, { details = true })
-local marked = vim.tbl_filter(function(m) return m[4].line_hl_group == 'DapStoppedFrame' end, marks)
+local marked = vim.tbl_filter(function(m) return m[4].line_hl_group == 'IntellijLspDebugFrame' end, marks)
 check('second frame: its line is marked as a previewed frame', #marked == 1 and marked[1][2] == 8, vim.inspect(marks))
 
 err = step_to(3, nil)
@@ -224,7 +224,7 @@ vim.wait(400)
 name, lnum = editor_state()
 check('resumed during the load: no error', vim.v.errmsg == '', vim.v.errmsg)
 check('resumed during the load: the stale frame is not shown', name == GREETER and lnum == 5, name .. ':' .. lnum)
-local stale = slow_buf and vim.tbl_filter(function(m) return m[4].line_hl_group == 'DapStoppedFrame' end,
+local stale = slow_buf and vim.tbl_filter(function(m) return m[4].line_hl_group == 'IntellijLspDebugFrame' end,
   vim.api.nvim_buf_get_extmarks(slow_buf, -1, 0, -1, { details = true })) or {}
 check('resumed during the load: no previewed-frame mark is left', #stale == 0, vim.inspect(stale))
 
@@ -295,7 +295,7 @@ check('closed without a terminated event: the panel shows the session ended', vi
   vim.inspect(panel_lines()))
 vim.notify = notify
 
--- NVIMLSP-21: debug sessions one after another from one editor window, as `<leader>rd` starts them.
+-- NVIMLSP-21: debug sessions one after another from one editor window, as `:IntellijLspDebug` starts them.
 -- Each opens the output panel on its first output, as run.lua does, and then stops. nvim-dap shows
 -- the stopped line through its default 'switchbuf', `uselast`: in the current window when it holds
 -- a file, else in the previous one (`jump_to_location` in nvim-dap's session.lua). The line must
