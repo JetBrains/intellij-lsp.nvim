@@ -1,5 +1,5 @@
 --- Showing a server location in an editor window while focus stays where it is: the
---- follow-the-cursor previews of references.lua's quickfix list and the debug panel's call stack.
+--- follow-the-cursor preview of references.lua's quickfix list.
 ---
 --- A location arrives as a URI -- `file:///...` for project files, `jar:`/`jrt:` for libraries and
 --- the JDK -- and none of those is something `:edit` can take. `:edit file:///x` only works when a

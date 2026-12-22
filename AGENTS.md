@@ -76,7 +76,7 @@ lua/intellij-lsp/
   editor.lua                 standard LSP features Neovim has but does not wire up
   references.lua, preview.lua, decompiler.lua
                              grr list with live preview; jar:/jrt: URIs as decompiled buffers
-  run.lua, test.lua, debug.lua, output.lua
+  run.lua, test.lua, output.lua
                              run/test/debug through nvim-dap, the shared output panel
   markdown.lua, entities.lua hover layout and HTML-entity decoding
   snippet_edit.lua           SnippetTextEdit inside workspace/applyEdit
@@ -166,7 +166,6 @@ Server-free suites, run in CI on every PR (0.12.x, 0.13.x, nightly as non-blocki
 
 ```sh
 nvim --headless -u NONE -l test/units.lua         # pure logic: launch, eula, client fixes, ...
-nvim --headless -u NONE -l test/debug_panel.lua   # stand-in nvim-dap session
 nvim --headless -u NONE -l test/references.lua
 ```
 

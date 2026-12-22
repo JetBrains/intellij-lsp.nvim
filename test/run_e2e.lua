@@ -268,23 +268,20 @@ local debug_main = find_lens(main_lenses, 'intellij.jvm.runMain', function(a) re
 check('main: the server sends a Debug lens', debug_main ~= nil)
 if debug_main then
   local stopped_at = nil
-  local preview = nil -- what the debug panel's call stack showed for the top frame
   local editor = nil -- the window the launches start from
   local layouts = {} -- one per stop, once nvim-dap has shown the stopped line
-  --- At a stop: the line the editor window shows, whether it has focus, and whether the debug
-  --- panel and the output each have a window of their own (NVIMLSP-21).
+  --- At a stop: the line the editor window shows, whether it has focus, and whether the output has
+  --- a window of its own (NVIMLSP-21). The frame's source is a `file:///` URI from the server, which
+  --- nvim-dap has to open as the real file (issue #8), with no netrw under `-u NONE`.
   local function stop_layout()
-    local panel, out
+    local out
     for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-      local buf = vim.api.nvim_win_get_buf(win)
-      if vim.api.nvim_buf_get_name(buf) == 'intellij-lsp://debug' then panel = win end
-      if buf == output.buf() then out = win end
+      if vim.api.nvim_win_get_buf(win) == output.buf() then out = win end
     end
     return {
       editor = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(editor)) == MAIN
         and vim.api.nvim_win_get_cursor(editor)[1] or 'another file',
       focus = vim.api.nvim_get_current_win() == editor,
-      panel = panel ~= nil and panel ~= editor,
       output = out ~= nil and out ~= editor,
     }
   end
@@ -293,25 +290,6 @@ if debug_main then
       vim.wait(10000, function() return session.current_frame ~= nil end, 20)
       layouts[#layouts + 1] = stop_layout()
       stopped_at = session.current_frame and session.current_frame.line or -1
-      -- Step onto the top frame row in the panel: its source, a `file:///` URI from the server, has
-      -- to land as the real file at the frame line (issue #8), with no netrw under `-u NONE`.
-      local panel_win
-      for _, win in ipairs(vim.api.nvim_list_wins()) do
-        if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win)) == 'intellij-lsp://debug' then panel_win = win end
-      end
-      local editor_win = vim.fn.bufwinid(vim.fn.bufnr(MAIN))
-      if panel_win and editor_win ~= -1 then
-        vim.api.nvim_set_current_win(panel_win)
-        vim.v.errmsg = ''
-        vim.api.nvim_win_set_cursor(panel_win, { 2, 0 })
-        vim.api.nvim_exec_autocmds('CursorMoved', { buffer = vim.api.nvim_win_get_buf(panel_win) })
-        vim.wait(2000, function()
-          return vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(editor_win)) == MAIN
-            and vim.api.nvim_win_get_cursor(editor_win)[1] == 5
-        end, 20)
-        preview = { err = vim.v.errmsg, name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(editor_win)),
-          line = vim.api.nvim_win_get_cursor(editor_win)[1] }
-      end
       dap.continue()
     end, 500)
   end
@@ -325,22 +303,20 @@ if debug_main then
   click(debug_main, main_buf)
   check('debug main: the session ends', vim.wait(600000, function() return terminated > 0 end, 200))
   check('debug main: stopped on the breakpoint in main', stopped_at == 5, tostring(stopped_at))
-  check('debug main: the panel previews the frame in the real file, no error',
-    preview and preview.err == '' and preview.name == MAIN and preview.line == 5, vim.inspect(preview))
   -- The plain-JVM route sends no DAP `exited` event, so the exit code is checked only when one came.
   check('debug main: then ran to the end', (exit_code == nil or exit_code == 0)
     and panel_text():find('Hello, world!', 1, true) ~= nil,
     tostring(exit_code) .. '\n' .. panel_text())
 
-  -- `:IntellijLspDebug` on `main` again, from the editor window, with the ended session's panel and the
-  -- output still open (NVIMLSP-21).
+  -- `:IntellijLspDebug` on `main` again, from the editor window, with the output still open
+  -- (NVIMLSP-21).
   terminated, exit_code = 0, nil
   vim.api.nvim_set_current_win(editor)
   vim.api.nvim_win_set_cursor(editor, { 4, 4 })
-  require('intellij-lsp.run').run_at_cursor(false)
+  vim.cmd('IntellijLspDebug')
   check('debug main again: the session ends', vim.wait(600000, function() return terminated > 0 end, 200))
-  local at_stop = { editor = 5, focus = true, panel = true, output = true }
-  check('debug main, twice: each stop shows in the editor window, the panel and the output in their own',
+  local at_stop = { editor = 5, focus = true, output = true }
+  check('debug main, twice: each stop shows in the editor window, the output in its own',
     vim.deep_equal(layouts, { at_stop, at_stop }), vim.inspect(layouts))
 
   -- nvim-dap's own continue, with no session: what a user with nothing but nvim-dap maps presses.

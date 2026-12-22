@@ -572,8 +572,9 @@ test
     run the last one again. Needs `run` and nvim-dap. Default: true.
 
 debug
-    Debug sessions, the Debug code lenses, and a stack-and-variables
-    panel. Breakpoints and stepping are nvim-dap's own; map them yourself
+    Debug sessions: the Debug code lenses, `:IntellijLspDebug`, and the
+    `main`s |dap.continue()| offers. Breakpoints, stepping and the debugger
+    UI are nvim-dap's or a UI plugin's; map them yourself
     (|intellij-lsp-debugging|). Needs `run` and nvim-dap. Default: true.
 
 ==============================================================================
@@ -628,14 +629,9 @@ debug
                                 around it, else its class.
 :IntellijLspTestDebug            Debug the test at the cursor.
 :IntellijLspTestLast             Run the last test run again.
-:IntellijLspDebug                Debug the main at the cursor.
-:IntellijLspDebugEvaluate [expr] Evaluate in the paused frame: [expr], else
-                                the Visual selection, else the expression
-                                at the cursor.
-:IntellijLspDebugWatch [expr]    Add a watch to the debug panel.
-:IntellijLspDebugPanel           Open the debug panel: call stack, locals,
-                                watches. Breakpoints and stepping are
-                                nvim-dap's (|intellij-lsp-debugging|).
+:IntellijLspDebug                Debug the main at the cursor. Breakpoints,
+                                stepping and the debugger UI are nvim-dap's
+                                (|intellij-lsp-debugging|).
 
 ==============================================================================
 6. Navigation and editing                            *intellij-lsp-navigation*
@@ -718,44 +714,40 @@ If you have no nvim-dap maps yet, for example: >lua
       dap.set_breakpoint(vim.fn.input('Condition: '))
     end, { desc = 'Debug: conditional breakpoint' })
 <
-The plugin's own debug actions are commands, and it maps none of them in
-Java and Kotlin buffers either:
+For the stack, variables and evaluating, use nvim-dap's own UI or a UI
+plugin; the plugin has no debugger UI of its own. nvim-dap ships widgets
+and a REPL (|dap-widgets|, |dap.repl.toggle()|): >lua
+
+    local dap, widgets = require('dap'), require('dap.ui.widgets')
+    local scopes = widgets.sidebar(widgets.scopes)
+    local frames = widgets.sidebar(widgets.frames)
+    vim.keymap.set('n', '<leader>ds', scopes.toggle, { desc = 'Debug: scopes' })
+    vim.keymap.set('n', '<leader>df', frames.toggle, { desc = 'Debug: frames' })
+    vim.keymap.set({ 'n', 'x' }, '<leader>dh', widgets.hover, { desc = 'Debug: evaluate' })
+    vim.keymap.set('n', '<leader>dr', dap.repl.toggle, { desc = 'Debug: REPL' })
+<
+For a full layout, https://github.com/rcarriga/nvim-dap-ui and
+https://github.com/igorlfs/nvim-dap-view work with these sessions like
+any other.
+
+The plugin adds two commands on top of nvim-dap, and maps neither in
+Java and Kotlin buffers:
 
     :IntellijLspDebug               debug the main at the cursor
     :IntellijLspTestDebug           debug the test at the cursor
-    :IntellijLspDebugEvaluate [expr]
-                                    evaluate in the paused frame: [expr],
-                                    else the Visual selection, else the
-                                    expression at the cursor
-    :IntellijLspDebugWatch [expr]   add a watch to the debug panel, picked
-                                    the same way
-    :IntellijLspDebugPanel          open the debug panel
-    :IntellijLspRunStop             stop the session
 
-To map them only in buffers the server serves, use |intellij-lsp-on_attach|.
-A <Cmd> map keeps Visual mode, so evaluate and watch see the selection: >lua
+`:IntellijLspRunStop` stops the session. To map them only in buffers the
+server serves, use |intellij-lsp-on_attach|: >lua
 
     require('intellij-lsp').setup({
       on_attach = function(_, bufnr)
-        local function map(modes, lhs, cmd, desc)
-          vim.keymap.set(modes, lhs, '<Cmd>' .. cmd .. '<CR>',
-            { buffer = bufnr, desc = desc })
-        end
-        map('n', '<leader>dm', 'IntellijLspDebug', 'Debug the main at the cursor')
-        map('n', '<leader>dt', 'IntellijLspTestDebug', 'Debug the test at the cursor')
-        map({ 'n', 'x' }, '<leader>de', 'IntellijLspDebugEvaluate', 'Evaluate')
-        map({ 'n', 'x' }, '<leader>dw', 'IntellijLspDebugWatch', 'Watch')
-        map('n', '<leader>dv', 'IntellijLspDebugPanel', 'Debug panel')
+        vim.keymap.set('n', '<leader>dm', '<Cmd>IntellijLspDebug<CR>',
+          { buffer = bufnr, desc = 'Debug the main' })
+        vim.keymap.set('n', '<leader>dt', '<Cmd>IntellijLspTestDebug<CR>',
+          { buffer = bufnr, desc = 'Debug the test' })
       end,
     })
 <
-The debug panel (`:IntellijLspDebugPanel`) shows the call
-stack, the top frame's locals and your watches. Inside it, c / n / i / o
-continue and step, e evaluates, w adds a watch. nvim-dap highlights the
-line the program stopped on (`debugPC`); a frame further up the stack,
-previewed from the panel, is highlighted with `IntellijLspDebugFrame`
-(linked to `CursorLine` by default).
-
 The server builds before every launch, with the project's build tool, and
 streams that build into the panel ahead of the program's output.
 

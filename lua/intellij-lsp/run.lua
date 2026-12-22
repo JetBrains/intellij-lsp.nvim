@@ -234,8 +234,7 @@ M.launch = launch
 --- The debug configurations for the `main`s in `lenses`, one per main class, for nvim-dap's picker.
 ---
 --- The same fields `launch` sends for a debug launch, so a session started from `dap.continue()` is
---- the one the Debug lens starts: the output panel, the debug panel and `:IntellijLspRunStop` all
---- treat it as their own.
+--- the one the Debug lens starts: the output panel and `:IntellijLspRunStop` treat it as their own.
 --- @param lenses table[]|nil the `textDocument/codeLens` result
 --- @param client vim.lsp.Client
 --- @param file string the buffer's file, the source document of every main in it
@@ -568,6 +567,13 @@ function M.setup()
   vim.api.nvim_create_user_command('IntellijLspRunStop', M.stop, {
     desc = 'IntelliJ: stop the build or the running program',
   })
+  -- A debug launch is this module's launch with `noDebug` false; everything after the start
+  -- (breakpoints, stepping, scopes, evaluate) is nvim-dap's and the user's UI for it.
+  if require('intellij-lsp').config.debug ~= false then
+    vim.api.nvim_create_user_command('IntellijLspDebug', function() M.run_at_cursor(false) end, {
+      desc = 'IntelliJ: debug the main at the cursor',
+    })
+  end
 end
 
 return M

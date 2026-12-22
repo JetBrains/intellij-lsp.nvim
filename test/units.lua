@@ -3967,15 +3967,6 @@ local keep = '[w](https://example.com/a_(b)) [m](mailto:a@b) ![i](command:x) `[c
 check('openable links, images, code spans, escapes and titled links stay', md.unlink(keep) == keep, md.unlink(keep))
 end)()
 
--- Debug panel labels: no doubled `:98` on a frame whose name already carries it, no `:0` on the
--- hidden-frames placeholder, no leading spaces before the type of a value-less variable.
-local dbg = require('intellij-lsp.debug')
-check('frame label keeps the adapter location', dbg._frame_label({ name = 'at a.B.c(B.java:98)', line = 98 }) == 'at a.B.c(B.java:98)', dbg._frame_label({ name = 'at a.B.c(B.java:98)', line = 98 }))
-check('frame label drops line 0', dbg._frame_label({ name = '53 hidden frames', line = 0 }) == '53 hidden frames', dbg._frame_label({ name = '53 hidden frames', line = 0 }))
-check('frame label appends a missing line', dbg._frame_label({ name = 'main', line = 7 }) == 'main:7', dbg._frame_label({ name = 'main', line = 7 }))
-check('value-less variable shows only its type', dbg._format_value({ value = ' ', type = 'Owner@1' }) == '(Owner@1)', dbg._format_value({ value = ' ', type = 'Owner@1' }))
-check('value and type', dbg._format_value({ value = '1', type = 'int' }) == '1  (int)', dbg._format_value({ value = '1', type = 'int' }))
-
 -- ---------------------------------------------------------------------------
 -- Licensing protocol: capability, state store, requests, projection
 -- ---------------------------------------------------------------------------
@@ -5996,8 +5987,8 @@ end)()
 -- ---------------------------------------------------------------------------
 -- Run and debug with two projects open, and next to another adapter's sessions
 -- ---------------------------------------------------------------------------
--- A stand-in nvim-dap: listeners and adapters as tables, `run` recorded. run.lua and debug.lua are
--- loaded afresh against it, since both wire their listeners when nvim-dap is there.
+-- A stand-in nvim-dap: listeners and adapters as tables, `run` recorded. run.lua is loaded afresh
+-- against it, since it wires its listeners when nvim-dap is there.
 ;(function()
   local listeners = {}
   for _, phase in ipairs({ 'before', 'after' }) do
@@ -6007,18 +5998,17 @@ end)()
   local runs = {}
   local fake_dap = { listeners = listeners, adapters = {}, run = function(config) runs[#runs + 1] = config end,
     session = function() return nil end }
-  local saved = { run = package.loaded['intellij-lsp.run'], debug = package.loaded['intellij-lsp.debug'] }
+  local saved = { run = package.loaded['intellij-lsp.run'] }
   package.loaded['dap'] = fake_dap
-  package.loaded['intellij-lsp.run'], package.loaded['intellij-lsp.debug'] = nil, nil
+  package.loaded['intellij-lsp.run'] = nil
   local run_mod = require('intellij-lsp.run')
-  local debug_mod = require('intellij-lsp.debug')
   run_mod.setup()
-  debug_mod.setup()
 
-  -- NVIMLSP-35: the debug actions are commands for the user to map, and attaching maps none of them.
+  -- NVIMLSP-35: debugging is a command for the user to map, and attaching maps no debug keys.
+  -- The debugger UI is nvim-dap's or the user's, so the plugin has no panel or evaluate commands.
   local cmds = vim.api.nvim_get_commands({})
-  check('debug commands: debug, evaluate, watch and the panel', cmds.IntellijLspDebug and cmds.IntellijLspDebugEvaluate
-    and cmds.IntellijLspDebugWatch and cmds.IntellijLspDebugPanel and cmds.IntellijLspDebugEvaluate.nargs == '?')
+  check('debug commands: :IntellijLspDebug and no panel', cmds.IntellijLspDebug ~= nil and cmds.IntellijLspDebugPanel == nil
+    and cmds.IntellijLspDebugEvaluate == nil and cmds.IntellijLspDebugWatch == nil)
   vim.cmd('enew')
   local attach_buf = vim.api.nvim_get_current_buf()
   local attach_stub = { id = 4244, supports_method = function(_, m) return m == 'textDocument/codeLens' end }
@@ -6268,31 +6258,24 @@ end)()
   tc_out.close()
   tc_out._reset()
 
-  -- Another adapter's session: no IntelliJ panel, no stack requests, no output in the panel.
+  -- Another adapter's session: no output panel, and no output in it.
   local requests = {}
   local function session(id, type_)
     return { id = id, config = { type = type_ }, stopped_thread_id = nil,
       request = function(_, command) requests[#requests + 1] = { session = id, command = command } end }
   end
-  local py, jvm = session(91, 'python'), session(92, 'intellij_jvm')
+  local py = session(91, 'python')
   local wins = #vim.api.nvim_list_wins()
   local output_mod = require('intellij-lsp.output')
   output_mod._reset()
   listeners.before.event_output['intellij-lsp.run.panel'](py, { output = 'python says hi\n' })
   listeners.after.event_output['intellij-lsp.run'](py, { output = 'python says hi\n' })
-  listeners.after.event_stopped['intellij-lsp.debug'](py, { threadId = 1 })
-  listeners.after.event_continued['intellij-lsp.debug'](py, {})
   vim.wait(200)
-  check('another adapter: a stop sends no request to it', #requests == 0, vim.inspect(requests))
+  check('another adapter: nothing is requested from it', #requests == 0, vim.inspect(requests))
   check('another adapter: no panel opens', #vim.api.nvim_list_wins() == wins and not output_mod.is_open(),
     #vim.api.nvim_list_wins())
   local panel_lines = table.concat(vim.api.nvim_buf_get_lines(output_mod.buf(), 0, -1, false), '\n')
   check('another adapter: its output stays out of the panel', not panel_lines:find('python says hi', 1, true), panel_lines)
-
-  listeners.after.event_stopped['intellij-lsp.debug'](jvm, { threadId = 1 })
-  vim.wait(200)
-  check('own session: a stop asks for its stack', #requests == 1 and requests[1].session == 92
-    and requests[1].command == 'stackTrace', vim.inspect(requests))
 
   for _, w in ipairs(vim.api.nvim_list_wins()) do
     if #vim.api.nvim_list_wins() > 1 and vim.api.nvim_win_get_config(w).relative == '' and w ~= vim.api.nvim_get_current_win() then
@@ -6302,7 +6285,7 @@ end)()
   stop_clients(id_a, id_b)
   vim.api.nvim_buf_delete(buf_b, { force = true })
   package.loaded['dap'] = nil
-  package.loaded['intellij-lsp.run'], package.loaded['intellij-lsp.debug'] = saved.run, saved.debug
+  package.loaded['intellij-lsp.run'] = saved.run
 end)()
 
 -- ---------------------------------------------------------------------------

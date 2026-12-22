@@ -172,7 +172,7 @@ require('intellij-lsp').setup({
   -- Run, debug --------------------------------------------------------------
   run = true,                     -- run the main class at the cursor (needs nvim-dap)
   test = true,                    -- run and debug tests: lenses, <leader>rt / :IntellijLspTestDebug, results (needs run)
-  debug = true,                   -- debug sessions and the debug panel (needs run and nvim-dap; see Debugging)
+  debug = true,                   -- debug sessions: :IntellijLspDebug, dap.continue() (needs run and nvim-dap; see Debugging)
 })
 ```
 
@@ -243,30 +243,37 @@ vim.keymap.set('n', '<leader>B', function() dap.set_breakpoint(vim.fn.input('Con
   { desc = 'Debug: conditional breakpoint' })
 ```
 
-What the plugin adds on top of nvim-dap are commands, which it does not map either:
+For the stack, variables and evaluating, use nvim-dap's own UI or a UI plugin. The plugin has no
+debugger UI of its own. nvim-dap ships widgets and a REPL (`:help dap-widgets`, `:help dap.repl.toggle()`):
+
+```lua
+local dap, widgets = require('dap'), require('dap.ui.widgets')
+local scopes = widgets.sidebar(widgets.scopes)
+local frames = widgets.sidebar(widgets.frames)
+vim.keymap.set('n', '<leader>ds', scopes.toggle, { desc = 'Debug: scopes' })
+vim.keymap.set('n', '<leader>df', frames.toggle, { desc = 'Debug: frames' })
+vim.keymap.set({ 'n', 'x' }, '<leader>dh', widgets.hover, { desc = 'Debug: evaluate' })
+vim.keymap.set('n', '<leader>dr', dap.repl.toggle, { desc = 'Debug: REPL' })
+```
+
+For a full layout, [nvim-dap-ui](https://github.com/rcarriga/nvim-dap-ui) and
+[nvim-dap-view](https://github.com/igorlfs/nvim-dap-view) work with these sessions like any other.
+
+What the plugin adds on top of nvim-dap are two commands, which it does not map either:
 
 | Command | Action |
 |---|---|
 | `:IntellijLspDebug` | debug the main at the cursor, as `<leader>rr` picks it |
 | `:IntellijLspTestDebug` | debug the test at the cursor, with results in the output panel |
-| `:IntellijLspDebugEvaluate [expr]` | evaluate in the paused frame: `expr`, else the Visual selection, else the expression at the cursor |
-| `:IntellijLspDebugWatch [expr]` | add a watch to the debug panel, picked the same way |
-| `:IntellijLspDebugPanel` | open the debug panel (call stack, locals, watches) |
-| `:IntellijLspRunStop` | stop the session, or a test run still waiting on the server |
 
-To map them only where the server runs, use the plugin's `on_attach`:
+`:IntellijLspRunStop` stops the session, or a test run still waiting on the server. To map them only
+where the server runs, use the plugin's `on_attach`:
 
 ```lua
 require('intellij-lsp').setup({
   on_attach = function(_, bufnr)
-    local function map(modes, lhs, cmd, desc)
-      vim.keymap.set(modes, lhs, '<Cmd>' .. cmd .. '<CR>', { buffer = bufnr, desc = desc })
-    end
-    map('n', '<leader>dm', 'IntellijLspDebug', 'Debug the main at the cursor')
-    map('n', '<leader>dt', 'IntellijLspTestDebug', 'Debug the test at the cursor')
-    map({ 'n', 'x' }, '<leader>de', 'IntellijLspDebugEvaluate', 'Evaluate')
-    map({ 'n', 'x' }, '<leader>dw', 'IntellijLspDebugWatch', 'Watch')
-    map('n', '<leader>dv', 'IntellijLspDebugPanel', 'Debug panel')
+    vim.keymap.set('n', '<leader>dm', '<Cmd>IntellijLspDebug<CR>', { buffer = bufnr, desc = 'Debug the main' })
+    vim.keymap.set('n', '<leader>dt', '<Cmd>IntellijLspTestDebug<CR>', { buffer = bufnr, desc = 'Debug the test' })
   end,
 })
 ```
@@ -307,19 +314,3 @@ default); with it off, those rows are listed but cannot be opened.
 | `<CR>` | open the file a stack frame or compiler message refers to |
 | `<C-c>` | stop the build, or the running program |
 | `q` / `<Esc>` | close the panel; the program keeps running |
-
-### Debug panel (`:IntellijLspDebugPanel`)
-
-| Key | Action |
-|---|---|
-| `j` / `k` | step the frame list; the editor previews each frame's source |
-| `<CR>` | jump to the frame, or expand/collapse the variable under the cursor |
-| `<Tab>`, `zo` / `zc` / `za` | expand or collapse the variable under the cursor |
-| `c` / `n` / `i` / `o` | continue / step over / step into / step out |
-| `e` | evaluate an expression (prompts) |
-| `w` | add a watch (prompts) |
-| `dd` | remove the watch under the cursor |
-| `q` / `<Esc>` | close the panel |
-
-A frame further up the stack, previewed from the panel, is highlighted with `IntellijLspDebugFrame`
-(linked to `CursorLine`); the line the program stopped on keeps nvim-dap's own `debugPC`.
