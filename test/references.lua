@@ -595,6 +595,19 @@ check('hydrate loads the jar: buffer and rebuilds the row',
 -- Origin state is still intact after all of the above.
 check('origin buffer still valid', vim.api.nvim_buf_is_valid(origin_buf))
 
+-- preview.lua on its own: the buffer for each kind of location the server sends.
+do
+  local preview = require('intellij-lsp.preview')
+  local tmp = vim.fn.tempname()
+  vim.fn.writefile({ 'class A {}' }, tmp)
+  local file = vim.uv.fs_realpath(tmp) -- macOS: /var is a link to /private/var
+  local lib = 'jar:///nowhere/lib.jar!/p/Lib.class'
+  check('buffer: a file: URI is the real path', vim.api.nvim_buf_get_name(preview.buffer(vim.uri_from_fname(file))) == file)
+  check('buffer: a plain path is that path', vim.api.nvim_buf_get_name(preview.buffer(file)) == file)
+  check('buffer: a jar: URI keeps its name', vim.api.nvim_buf_get_name(preview.buffer(lib)):find(lib, 1, true) ~= nil,
+    vim.api.nvim_buf_get_name(preview.buffer(lib)))
+end
+
 print(failures == 0 and '\nALL REFERENCE CHECKS PASSED'
   or ('\n' .. failures .. ' REFERENCE CHECK(S) FAILED'))
 vim.cmd(failures == 0 and 'qa!' or 'cq!')

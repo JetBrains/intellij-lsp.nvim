@@ -144,9 +144,10 @@ local M = {}
 ---                                 lenses, `<leader>rt` / `:IntellijLspTestDebug` for the test at the cursor,
 ---                                 `<leader>rT` to rerun, results in the output panel and failures in
 ---                                 the quickfix list (default true); needs `run`, and nvim-dap
---- @field debug boolean|nil        debug sessions and the debug panel (default true); needs `run`,
----                                 and nvim-dap. Breakpoints and stepping are nvim-dap's own: the
----                                 plugin maps no keys for them (`:h intellij-lsp-debugging`)
+--- @field debug boolean|nil        debug sessions: `:IntellijLspDebug` and the mains `dap.continue()`
+---                                 offers (default true); needs `run`, and nvim-dap. Breakpoints,
+---                                 stepping and the debugger UI are nvim-dap's and your own
+---                                 (`:h intellij-lsp-debugging`)
 
 --- @type IntellijLspConfig
 M.config = {}
@@ -773,14 +774,6 @@ local function finish_setup()
   if M.config.run then
     require('intellij-lsp.run').setup()
     if M.config.test then require('intellij-lsp.test').setup() end
-  end
-
-  -- After `run.setup`, and dependent on it: debugging launches through `run.launch` with `noDebug`
-  -- flipped, so it needs the adapter and the lens command that call registers. Gated on `run` as well as
-  -- `debug` for that reason -- `debug = true, run = false` would leave no adapter to launch through, so
-  -- `:IntellijLspDebug` would have nothing to start.
-  if M.config.run and M.config.debug then
-    require('intellij-lsp.debug').setup()
   end
 
   -- Both halves are needed. A plugin manager that loads lazily or on VimEnter has already missed the
