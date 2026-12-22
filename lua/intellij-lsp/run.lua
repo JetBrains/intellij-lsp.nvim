@@ -26,6 +26,12 @@ local ADAPTER_ID = 'intellij_jvm'
 M.ADAPTER_ID = ADAPTER_ID
 --- The launch configuration field naming the client that resolved the launch; see the adapter.
 local CLIENT_FIELD = 'intellijClientId'
+--- The key of this plugin's entry in nvim-dap's `dap.providers.configs`, named after the plugin as
+--- nvim-dap asks (`:h dap-providers-configs`).
+local PROVIDER_ID = 'intellij-lsp'
+M.PROVIDER_ID = PROVIDER_ID
+--- How long the configuration provider waits for the buffer's lenses before offering nothing.
+local PROVIDER_TIMEOUT_MS = 2000
 
 --- Whether nvim-dap is installed.
 ---
@@ -143,6 +149,12 @@ local function ensure_dap_adapter()
     -- Unused but required by nvim-dap's adapter signature; the launch never needs to react to it.
     return config
   end
+
+  -- What makes the user's own `dap.continue()` start a debug session here, as nvim-jdtls does for
+  -- its main classes. `dap.providers` came with nvim-dap 0.8; an older one just goes without.
+  if dap.providers and dap.providers.configs then
+    dap.providers.configs[PROVIDER_ID] = function(bufnr) return M._debug_configs(bufnr) end
+  end
 end
 
 -- -------------------------------------------------------------------------------------------------
@@ -218,6 +230,76 @@ local function launch(main_class, uri, no_debug, opts)
 end
 
 M.launch = launch
+
+--- The debug configurations for the `main`s in `lenses`, one per main class, for nvim-dap's picker.
+---
+--- The same fields `launch` sends for a debug launch, so a session started from `dap.continue()` is
+--- the one the Debug lens starts: the output panel, the debug panel and `:IntellijLspRunStop` all
+--- treat it as their own.
+--- @param lenses table[]|nil the `textDocument/codeLens` result
+--- @param client vim.lsp.Client
+--- @param file string the buffer's file, the source document of every main in it
+--- @return table[]
+function M._configs_from_lenses(lenses, client, file)
+  local configs, seen = {}, {}
+  for _, lens in ipairs(lenses or {}) do
+    local cmd = lens.command
+    local args = cmd and cmd.command == 'intellij.jvm.runMain' and type(cmd.arguments) == 'table' and cmd.arguments[1]
+    -- A main has a Run and a Debug lens with the same class; one configuration is enough.
+    if type(args) == 'table' and type(args.mainClass) == 'string' and not seen[args.mainClass] then
+      seen[args.mainClass] = true
+      configs[#configs + 1] = {
+        type = ADAPTER_ID,
+        request = 'launch',
+        name = 'IntelliJ: debug ' .. args.mainClass,
+        mainClass = args.mainClass,
+        file = args.uri and vim.uri_to_fname(args.uri) or file,
+        tool = 'java',
+        noDebug = false,
+        console = 'internalConsole',
+        [CLIENT_FIELD] = client.id,
+      }
+    end
+  end
+  return configs
+end
+
+--- nvim-dap's configuration provider: what the user's own `dap.continue()` offers in a Java or
+--- Kotlin buffer with no session running.
+---
+--- Built from the buffer's Run lenses (`intellij.jvm.runMain`), the same ones `_main_at` reads: the
+--- server has no request that lists the main classes of a whole project, so the picker offers the
+--- `main`s of the current file. Tests are left out on purpose: a test run needs the result collection
+--- `test.lua` wraps around its launch, so tests stay on `:IntellijLspTestDebug` and the Debug Test
+--- lenses.
+---
+--- nvim-dap calls a provider inside a coroutine and lets it wait (`:h dap-providers-configs`), so the
+--- lens request yields here rather than blocking the editor. Outside a coroutine, or when the server
+--- does not answer within `PROVIDER_TIMEOUT_MS`, it offers nothing rather than hold up the picker.
+--- With `debug = false` it offers nothing either: the provider is registered with the adapter, which
+--- running needs on its own.
+--- @param bufnr integer
+--- @return table[]
+function M._debug_configs(bufnr)
+  if require('intellij-lsp').config.debug == false then return {} end
+  bufnr = (bufnr == nil or bufnr == 0) and vim.api.nvim_get_current_buf() or bufnr
+  local c = vim.lsp.get_clients({ bufnr = bufnr, name = require('intellij-lsp.client').NAME })[1]
+  local co, is_main = coroutine.running()
+  if not c or not co or is_main or not c:supports_method('textDocument/codeLens') then return {} end
+
+  local done = false
+  local function finish(lenses)
+    if done then return end
+    done = true
+    vim.schedule(function() coroutine.resume(co, lenses) end)
+  end
+  local sent = require('intellij-lsp.client').request_lenses(c, bufnr, function(err, lenses)
+    finish(not err and lenses or nil)
+  end)
+  if not sent then return {} end
+  vim.defer_fn(function() finish(nil) end, PROVIDER_TIMEOUT_MS)
+  return M._configs_from_lenses(coroutine.yield(), c, vim.api.nvim_buf_get_name(bufnr))
+end
 
 -- -------------------------------------------------------------------------------------------------
 -- Output panel

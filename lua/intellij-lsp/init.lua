@@ -103,7 +103,7 @@ local M = {}
 ---                                 the shared `on_attach` you give your other servers
 --- @field keymaps boolean|{ prefix: string }|nil
 ---                                 install the buffer-local maps for type and call hierarchy,
----                                 workspace symbols, running and debugging (default true, under
+---                                 workspace symbols and running (default true, under
 ---                                 `<leader>`); `{ prefix = '<localleader>' }` moves them all under
 ---                                 another prefix, false installs none of them; the `:IntellijLsp*`
 ---                                 commands and code lenses work either way
@@ -141,11 +141,12 @@ local M = {}
 ---                                 lenses (default true); requires nvim-dap, and the code lenses are
 ---                                 requested from the server only when nvim-dap is installed
 --- @field test boolean|nil         run and debug JVM tests: the server's Run Test / Debug Test code
----                                 lenses, `<leader>rt` / `<leader>dt` for the test at the cursor,
+---                                 lenses, `<leader>rt` / `:IntellijLspTestDebug` for the test at the cursor,
 ---                                 `<leader>rT` to rerun, results in the output panel and failures in
 ---                                 the quickfix list (default true); needs `run`, and nvim-dap
---- @field debug boolean|nil        breakpoints, stepping, debug panel (default true); needs `run`,
----                                 and nvim-dap
+--- @field debug boolean|nil        debug sessions and the debug panel (default true); needs `run`,
+---                                 and nvim-dap. Breakpoints and stepping are nvim-dap's own: the
+---                                 plugin maps no keys for them (`:h intellij-lsp-debugging`)
 
 --- @type IntellijLspConfig
 M.config = {}
@@ -777,7 +778,7 @@ local function finish_setup()
   -- After `run.setup`, and dependent on it: debugging launches through `run.launch` with `noDebug`
   -- flipped, so it needs the adapter and the lens command that call registers. Gated on `run` as well as
   -- `debug` for that reason -- `debug = true, run = false` would leave no adapter to launch through, so
-  -- the breakpoint keymaps would set breakpoints nothing could ever hit.
+  -- `:IntellijLspDebug` would have nothing to start.
   if M.config.run and M.config.debug then
     require('intellij-lsp.debug').setup()
   end

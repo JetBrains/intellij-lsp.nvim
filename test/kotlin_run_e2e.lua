@@ -1,4 +1,4 @@
--- End-to-end: `<leader>rr` and `<leader>rd` on Kotlin mains, against a real server (NVIMLSP-29).
+-- End-to-end: `<leader>rr` and `:IntellijLspDebug` on Kotlin mains, against a real server (NVIMLSP-29).
 --
 --   IJLS_SERVER=<bundle>/bin/intellij-server IJLS_DAP=<nvim-dap checkout> \
 --     nvim --headless -u NONE -l test/kotlin_run_e2e.lua [maven|gradle]
@@ -171,8 +171,9 @@ local function panel_text()
   return table.concat(vim.api.nvim_buf_get_lines(output.buf(), 0, -1, false), '\n')
 end
 
---- Presses `suffix` under the keymap prefix at (row, col) of `name`, from an editor window, and
---- waits for the launch to end or for a message saying why there is none.
+--- Presses `suffix` under the keymap prefix (or runs the command `suffix` names, `:Cmd`) at
+--- (row, col) of `name`, from an editor window, and waits for the launch to end or for a message
+--- saying why there is none.
 local function press(suffix, name, row, col)
   for _, win in ipairs(vim.api.nvim_list_wins()) do
     if vim.api.nvim_win_get_buf(win) ~= output.buf() and vim.api.nvim_win_get_config(win).relative == '' then
@@ -182,11 +183,15 @@ local function press(suffix, name, row, col)
   end
   vim.cmd('edit ' .. path(name))
   vim.api.nvim_win_set_cursor(0, { row, col })
-  local map = vim.fn.maparg('<leader>' .. suffix, 'n', false, true)
   notes, terminated, exit_code = {}, 0, nil
   output._reset()
-  if not (map and map.callback) then return false end
-  map.callback()
+  if suffix:sub(1, 1) == ':' then
+    vim.cmd(suffix:sub(2))
+  else
+    local map = vim.fn.maparg('<leader>' .. suffix, 'n', false, true)
+    if not (map and map.callback) then return false end
+    map.callback()
+  end
   return vim.wait(600000, function()
     return terminated > 0 or vim.iter(notes):any(function(n) return n:find('encloses', 1, true) ~= nil end)
   end, 200)
@@ -209,7 +214,7 @@ run('main in an object', 'App.kt', 6, 8, 'hello from object main')
 run('@JvmStatic main in a companion', 'Comp.kt', 8, 12, 'hello from companion main')
 run('elsewhere in the class with that companion', 'Comp.kt', 4, 8, 'hello from companion main')
 
--- `<leader>rd` with a breakpoint in a top-level main: the debugger stops there, then it ends.
+-- `:IntellijLspDebug` with a breakpoint in a top-level main: the debugger stops there, then it ends.
 local stopped_at = nil
 dap.listeners.after.event_stopped['kotlin_run_e2e'] = function(session)
   vim.defer_fn(function()
@@ -221,7 +226,7 @@ end
 vim.cmd('edit ' .. path('Main.kt'))
 vim.api.nvim_win_set_cursor(0, { 4, 8 })
 dap.toggle_breakpoint()
-local ended = press('rd', 'Main.kt', 4, 8) and terminated > 0
+local ended = press(':IntellijLspDebug', 'Main.kt', 4, 8) and terminated > 0
 check('debug top-level main: stops on the breakpoint in it', ended and stopped_at == 4,
   tostring(stopped_at) .. ' ' .. vim.inspect(notes))
 check('debug top-level main: then runs to the end', panel_text():find('hello from top-level main', 1, true) ~= nil,
