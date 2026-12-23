@@ -577,6 +577,13 @@ debug
     UI are nvim-dap's or a UI plugin's; map them yourself
     (|intellij-lsp-debugging|). Needs `run` and nvim-dap. Default: true.
 
+run_output
+    When the shared output panel auto-opens for a run, test or debug
+    launch: 'always' (default), 'run' (only non-debug launches, leaving
+    debug output to nvim-dap's own console or UI plugins), or 'never'.
+    External DAP configs targeting `intellij_jvm` can also set
+    `intellijNoPanel = true` to opt out of the shared panel altogether.
+
 ==============================================================================
 5. Commands                                            *intellij-lsp-commands*
 

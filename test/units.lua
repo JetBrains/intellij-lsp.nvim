@@ -6977,5 +6977,26 @@ check('semanticTokens nil, vim.NIL and invalid bufnr pass through', true)
 vim.api.nvim_buf_delete(st_buf, { force = true })
 end)()
 
+-- run_output policy & intellijNoPanel opt-out for external DAP consumers.
+;(function()
+local run = require('intellij-lsp.run')
+local normal_run = { config = { type = run.ADAPTER_ID, noDebug = true } }
+local debug_run = { config = { type = run.ADAPTER_ID, noDebug = false } }
+local external_run = { config = { type = run.ADAPTER_ID, noDebug = true, intellijNoPanel = true } }
+local other_adapter = { config = { type = 'python', noDebug = true } }
+
+check('run_output always: opens for normal run and debug',
+  run._should_open_panel(normal_run, 'always') and run._should_open_panel(debug_run, 'always'))
+check('run_output run: opens for normal run, skips debug',
+  run._should_open_panel(normal_run, 'run') and not run._should_open_panel(debug_run, 'run'))
+check('run_output never: skips both',
+  not run._should_open_panel(normal_run, 'never') and not run._should_open_panel(debug_run, 'never'))
+check('intellijNoPanel skips both capture and auto-open',
+  not run._should_capture_output(external_run) and not run._should_open_panel(external_run, 'always'))
+check('other DAP adapters are ignored',
+  not run._should_capture_output(other_adapter) and not run._should_open_panel(other_adapter, 'always'))
+check('normal run is captured', run._should_capture_output(normal_run))
+end)()
+
 print(failures == 0 and '\nALL UNIT CHECKS PASSED' or ('\n' .. failures .. ' UNIT CHECK(S) FAILED'))
 vim.cmd(failures == 0 and 'qa!' or 'cq!')
