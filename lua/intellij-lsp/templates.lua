@@ -192,6 +192,7 @@ end
 --- @param path string
 --- @return boolean marked
 function M.mark_new(path)
+  if (require('intellij-lsp').config or {}).file_templates == false then return false end
   if type(path) ~= 'string' or path == '' then return false end
   local stat = vim.uv.fs_stat(path)
   if stat and (stat.type ~= 'file' or stat.size ~= 0) then return false end
