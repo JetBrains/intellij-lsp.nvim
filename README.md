@@ -167,6 +167,7 @@ require('intellij-lsp').setup({
   -- Messages ----------------------------------------------------------------
   progress = 'auto',              -- import and indexing progress on one line in the message area; 'auto' steps aside when another plugin shows LSP progress (e.g. fidget.nvim)
   build_output = 'on_failure',    -- open the output panel during import: 'always' | 'on_failure' | 'never'
+  run_output = 'always',          -- open the output panel for launches: 'always' | 'run' (skip debug) | 'never'
   single_key_select = true,       -- answer numbered prompts with a bare digit
 
   -- Run, debug --------------------------------------------------------------

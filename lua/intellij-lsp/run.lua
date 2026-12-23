@@ -26,6 +26,9 @@ local ADAPTER_ID = 'intellij_jvm'
 M.ADAPTER_ID = ADAPTER_ID
 --- The launch configuration field naming the client that resolved the launch; see the adapter.
 local CLIENT_FIELD = 'intellijClientId'
+--- Launch configuration field that opts an external `intellij_jvm` session (such as a Neotest
+--- adapter) out of the plugin's shared output panel.
+local NO_PANEL_FIELD = 'intellijNoPanel'
 --- The key of this plugin's entry in nvim-dap's `dap.providers.configs`, named after the plugin as
 --- nvim-dap asks (`:h dap-providers-configs`).
 local PROVIDER_ID = 'intellij-lsp'
@@ -137,10 +140,11 @@ local function ensure_dap_adapter()
         port = port,
         id = ADAPTER_ID,
         options = { initialize_timeout_sec = DAP_INITIALIZE_TIMEOUT_SEC },
-        -- The client id is this plugin's routing, not a launch argument for the server.
+        -- Plugin-internal routing fields are not launch arguments for the server.
         enrich_config = function(launch_config, on_config)
           local sent = vim.deepcopy(launch_config)
           sent[CLIENT_FIELD] = nil
+          sent[NO_PANEL_FIELD] = nil
           on_config(sent)
         end,
       })
@@ -326,11 +330,43 @@ function M._append_output(body)
   end
 end
 
+--- Whether `session`'s output should be written to the shared panel.
+---
+--- Skips sessions owned by another adapter, sessions that opted out via `intellijNoPanel = true`
+--- (e.g. a Neotest adapter parsing TeamCity output itself), and this plugin's own test runs (which
+--- `test.lua` formats into the panel directly).
+--- @param session dap.Session|nil
+--- @return boolean
+function M._should_capture_output(session)
+  if not M.owns(session) then return false end
+  if session.config[NO_PANEL_FIELD] then return false end
+  if require('intellij-lsp.test').owns(session) then return false end
+  return true
+end
+
+--- Whether the output panel should auto-open on the first output event of `session`.
+---
+--- `policy` comes from `setup({ run_output = ... })`:
+---   * `'always'` (default): runs, tests and debug sessions open the panel.
+---   * `'run'`: only non-debug launches (`noDebug == true`) open it; debug sessions leave output to
+---     the user's nvim-dap UI (`nvim-dap-ui`, `nvim-dap-view`, `dap.repl`).
+---   * `'never'`: never auto-open; `:IntellijLspOutput` still opens it by hand.
+--- Sessions with `intellijNoPanel = true` never open it regardless of policy.
+--- @param session dap.Session|nil
+--- @param policy string|nil
+--- @return boolean
+function M._should_open_panel(session, policy)
+  if not M.owns(session) then return false end
+  if session.config[NO_PANEL_FIELD] then return false end
+  policy = policy or (require('intellij-lsp').config or {}).run_output or 'always'
+  if policy == 'never' then return false end
+  if policy == 'run' then return session.config.noDebug == true end
+  return true
+end
+
 if M.has_dap() then
   require('dap').listeners.after.event_output['intellij-lsp.run'] = function(session, body)
-    if not M.owns(session) or not body or not body.output then return end
-    -- A test run's stdout is the runner's service messages; `test.lua` renders those itself.
-    if require('intellij-lsp.test').owns(session) then return end
+    if not body or not body.output or not M._should_capture_output(session) then return end
     M._append_output(body)
   end
 
@@ -338,7 +374,7 @@ if M.has_dap() then
   -- show, and opening early would steal focus before the program has said anything.
   local opened_for = nil
   require('dap').listeners.before.event_output['intellij-lsp.run.panel'] = function(session)
-    if not M.owns(session) or opened_for == session.id then return end
+    if not M._should_open_panel(session) or opened_for == session.id then return end
     opened_for = session.id
     vim.schedule(output.open)
   end

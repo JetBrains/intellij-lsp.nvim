@@ -34,6 +34,11 @@ local M = {}
 ---| "jps"
 ---| ""
 
+---@alias IntellijLspRunOutput
+---| "always"
+---| "run"
+---| "never"
+
 --- @class IntellijLspConfig
 --- @field server_path string|nil   path to `bin/intellij-server`; unset downloads the published
 ---                                 bundle for this platform
@@ -132,6 +137,10 @@ local M = {}
 --- @field build_output string|nil  when the output panel opens with the build tool's import log:
 ---                                 'always' (on every import start), 'on_failure' (default) or
 ---                                 'never'; `:IntellijLspOutput` opens it by hand at any time
+--- @field run_output IntellijLspRunOutput|nil
+---                                 when the output panel opens for a run, test or debug session:
+---                                 'always' (default), 'run' (only non-debug launches, leaving
+---                                 debug output to nvim-dap's UI) or 'never'
 --- @field single_key_select boolean|nil
 ---                                 answer numbered prompts (`vim.ui.select`) with a bare digit
 ---                                 instead of a digit plus <CR> (default true); lists longer than
@@ -836,6 +845,7 @@ function M.setup(opts)
     nowrap = false,
     progress = 'auto',
     build_output = 'on_failure',
+    run_output = 'always',
     single_key_select = true,
     run = true,
     test = true,
