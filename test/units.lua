@@ -6977,5 +6977,39 @@ check('semanticTokens nil, vim.NIL and invalid bufnr pass through', true)
 vim.api.nvim_buf_delete(st_buf, { force = true })
 end)()
 
+-- templates.mark_new: handles 0-byte files created externally (e.g. by a file explorer).
+;(function()
+local templates = require('intellij-lsp.templates')
+local dir = vim.fn.tempname()
+vim.fn.mkdir(dir, 'p')
+local empty_path = dir .. '/Empty.java'
+local filled_path = dir .. '/Filled.java'
+vim.fn.writefile({}, empty_path)
+vim.fn.writefile({ 'class Filled {}' }, filled_path)
+
+check('templates.mark_new accepts a 0-byte file', templates.mark_new(empty_path))
+check('templates.mark_new rejects a non-empty file', not templates.mark_new(filled_path))
+check('templates.mark_new rejects a directory', not templates.mark_new(dir))
+
+local b = vim.fn.bufadd(empty_path)
+vim.fn.bufload(b)
+vim.bo[b].filetype = 'java'
+check('templates.is_empty_new_file sees marked external empty file', templates.is_empty_new_file(b))
+
+-- Consumed on attach so cancelling or reattaching does not re-prompt.
+local prompted = 0
+local saved_prompt = templates.prompt
+templates.prompt = function() prompted = prompted + 1 end
+vim.api.nvim_set_current_buf(b)
+templates.on_attach({}, b, {})
+vim.wait(100, function() return prompted == 1 end)
+check('templates.on_attach prompts once for marked file', prompted == 1)
+check('templates.on_attach clears the pending mark', not templates.is_empty_new_file(b))
+templates.prompt = saved_prompt
+
+vim.api.nvim_buf_delete(b, { force = true })
+vim.fn.delete(dir, 'rf')
+end)()
+
 print(failures == 0 and '\nALL UNIT CHECKS PASSED' or ('\n' .. failures .. ' UNIT CHECK(S) FAILED'))
 vim.cmd(failures == 0 and 'qa!' or 'cq!')

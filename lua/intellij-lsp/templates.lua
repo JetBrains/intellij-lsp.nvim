@@ -165,16 +165,45 @@ function M.prompt(client, bufnr, cfg)
   end)
 end
 
+--- Paths marked as newly created outside `:edit` (e.g. by a file explorer such as neo-tree,
+--- nvim-tree or oil.nvim, which writes an empty file on disk before opening it so Neovim fires
+--- `BufReadPost` rather than `BufNewFile`). Keyed by normalized realpath.
+--- @type table<string, true>
+local pending = {}
+
+--- @param path string
+--- @return string
+local function path_key(path)
+  return vim.uv.fs_realpath(path) or vim.fs.normalize(path)
+end
+
+--- Marks an empty file created outside `:edit` so the template picker opens when its buffer
+--- attaches. Intended for file-explorer hooks such as neo-tree's `file_added` event.
+---
+--- Ignores non-empty files and directories so existing files are never prompted.
+--- @param path string
+--- @return boolean marked
+function M.mark_new(path)
+  if type(path) ~= 'string' or path == '' then return false end
+  local stat = vim.uv.fs_stat(path)
+  if stat and (stat.type ~= 'file' or stat.size ~= 0) then return false end
+  pending[path_key(path)] = true
+  return true
+end
+
 --- Whether the buffer is a new file with nothing in it yet.
 --- @param bufnr integer
 --- @return boolean
 function M.is_empty_new_file(bufnr)
-  if not vim.b[bufnr].intellij_lsp_new_file then return false end
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  local marked = vim.b[bufnr].intellij_lsp_new_file or (name ~= '' and pending[path_key(name)])
+  if not marked then return false end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   return #lines <= 1 and (lines[1] or '') == ''
 end
 
---- Called from `on_attach`, and from BufNewFile: a flagged buffer, still empty, gets the picker.
+--- Called from `on_attach`, and from BufNewFile/BufEnter: a flagged buffer, still empty, gets the
+--- picker.
 ---
 --- The request needs an attached client, and which of the two events comes second depends on the
 --- server. Filetype detection runs in its own, earlier BufNewFile handler, so FileType fires before
@@ -186,8 +215,14 @@ end
 --- @param bufnr integer
 --- @param cfg table
 function M.on_attach(client, bufnr, cfg)
-  if not M.is_empty_new_file(bufnr) then return end
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  local key = name ~= '' and path_key(name) or nil
+  if not M.is_empty_new_file(bufnr) then
+    if key then pending[key] = nil end
+    return
+  end
   vim.b[bufnr].intellij_lsp_new_file = nil
+  if key then pending[key] = nil end
   -- Deferred past the attach: the picker on top of a buffer that is still being drawn reads as a
   -- glitch, and the server has not seen `didOpen` yet at this point.
   vim.schedule(function()
@@ -212,6 +247,19 @@ function M.setup_autocmd(group, filetypes, cfg)
     desc = 'IntelliJ: remember that this buffer is a new file',
     callback = function(args)
       vim.b[args.buf].intellij_lsp_new_file = true
+      local attached = vim.lsp.get_clients({ bufnr = args.buf, name = require('intellij-lsp.client').NAME })[1]
+      if attached then M.on_attach(attached, args.buf, cfg or {}) end
+    end,
+  })
+  -- Files created on disk by a file explorer and registered via `mark_new()` fire `BufReadPost` /
+  -- `BufEnter` rather than `BufNewFile`.
+  vim.api.nvim_create_autocmd('BufEnter', {
+    group = group,
+    pattern = patterns,
+    desc = 'IntelliJ: offer a file template for files marked with templates.mark_new()',
+    callback = function(args)
+      local name = vim.api.nvim_buf_get_name(args.buf)
+      if name == '' or not pending[path_key(name)] then return end
       local attached = vim.lsp.get_clients({ bufnr = args.buf, name = require('intellij-lsp.client').NAME })[1]
       if attached then M.on_attach(attached, args.buf, cfg or {}) end
     end,
