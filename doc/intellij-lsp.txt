@@ -533,7 +533,18 @@ file_templates                                    *intellij-lsp-file_templates*
     File explorers (neo-tree, nvim-tree, oil.nvim) create an empty file on
     disk before opening it, so Neovim fires |BufReadPost| instead of
     |BufNewFile|. Call `require('intellij-lsp.templates').mark_new(path)`
-    from the explorer's file-created hook to trigger the picker there too.
+    from the explorer's file-created hook; the picker then opens the next
+    time the marked file is opened and focused (for example, in neo-tree): >lua
+
+        event_handlers = {
+          {
+            event = 'file_added',
+            handler = function(path)
+              require('intellij-lsp.templates').mark_new(path)
+            end,
+          },
+        }
+<
 
 intellij_extensions                          *intellij-lsp-intellij_extensions*
     Opt into the `intellij/` protocol extensions. Without them the server
