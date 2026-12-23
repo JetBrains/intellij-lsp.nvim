@@ -232,12 +232,18 @@ function M.on_attach(client, bufnr, cfg)
     if key then pending[key] = nil end
     return
   end
-  vim.b[bufnr].intellij_lsp_new_file = nil
-  if key then pending[key] = nil end
   -- Deferred past the attach: the picker on top of a buffer that is still being drawn reads as a
-  -- glitch, and the server has not seen `didOpen` yet at this point.
+  -- glitch, and the server has not seen `didOpen` yet at this point. Clear the mark only once we
+  -- are actually prompting (or if the buffer is no longer empty), so a background attach can still
+  -- prompt on the next BufEnter.
   vim.schedule(function()
-    if vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_get_current_buf() == bufnr then
+    if not vim.api.nvim_buf_is_valid(bufnr) or vim.api.nvim_get_current_buf() ~= bufnr then
+      return
+    end
+    local still_empty = M.is_empty_new_file(bufnr)
+    vim.b[bufnr].intellij_lsp_new_file = nil
+    if key then pending[key] = nil end
+    if still_empty then
       M.prompt(client, bufnr, cfg)
     end
   end)
@@ -271,7 +277,7 @@ function M.setup_autocmd(group, filetypes, cfg)
     callback = function(args)
       local name = vim.api.nvim_buf_get_name(args.buf)
       local key = name ~= '' and path_key(name) or nil
-      if not key or not pending[key] then return end
+      if not vim.b[args.buf].intellij_lsp_new_file and (not key or not pending[key]) then return end
       local attached = vim.lsp.get_clients({ bufnr = args.buf, name = require('intellij-lsp.client').NAME })[1]
       if attached then M.on_attach(attached, args.buf, cfg or {}) end
     end,
