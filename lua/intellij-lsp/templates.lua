@@ -206,9 +206,12 @@ end
 --- @param bufnr integer
 --- @return boolean
 function M.is_empty_new_file(bufnr)
-  local name = vim.api.nvim_buf_get_name(bufnr)
-  local key = name ~= '' and path_key(name) or nil
-  local marked = vim.b[bufnr].intellij_lsp_new_file or (key ~= nil and pending[key])
+  local marked = vim.b[bufnr].intellij_lsp_new_file
+  if not marked and next(pending) ~= nil then
+    local name = vim.api.nvim_buf_get_name(bufnr)
+    local key = name ~= '' and path_key(name) or nil
+    marked = key ~= nil and pending[key]
+  end
   if not marked then return false end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   return #lines <= 1 and (lines[1] or '') == ''
@@ -227,8 +230,11 @@ end
 --- @param bufnr integer
 --- @param cfg table
 function M.on_attach(client, bufnr, cfg)
-  local name = vim.api.nvim_buf_get_name(bufnr)
-  local key = name ~= '' and path_key(name) or nil
+  local key
+  if next(pending) ~= nil then
+    local name = vim.api.nvim_buf_get_name(bufnr)
+    key = name ~= '' and path_key(name) or nil
+  end
   if not M.is_empty_new_file(bufnr) then
     if key then pending[key] = nil end
     return
@@ -276,9 +282,12 @@ function M.setup_autocmd(group, filetypes, cfg)
     pattern = patterns,
     desc = 'IntelliJ: offer a file template for files marked with templates.mark_new()',
     callback = function(args)
-      local name = vim.api.nvim_buf_get_name(args.buf)
-      local key = name ~= '' and path_key(name) or nil
-      if not vim.b[args.buf].intellij_lsp_new_file and (not key or not pending[key]) then return end
+      if not vim.b[args.buf].intellij_lsp_new_file then
+        if next(pending) == nil then return end
+        local name = vim.api.nvim_buf_get_name(args.buf)
+        local key = name ~= '' and path_key(name) or nil
+        if not key or not pending[key] then return end
+      end
       local attached = vim.lsp.get_clients({ bufnr = args.buf, name = require('intellij-lsp.client').NAME })[1]
       if attached then M.on_attach(attached, args.buf, cfg or {}) end
     end,
