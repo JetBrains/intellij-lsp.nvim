@@ -42,15 +42,39 @@ local CHOOSE_ACTION_REPLY = 'chooseModCommandAction'
 --- server first sends `window/showDocument` selecting the new name, then asks for a rename so the
 --- user can type over it. The other two follow a completion that inserted a call: reopen the
 --- completion menu, or show the parameter popup.
+--- Opens whichever completion menu is active in insert mode.
+---
+--- When `completion = true`, Neovim's built-in completion owns the menu. Otherwise (the default),
+--- check for an already-loaded completion plugin (`blink.cmp` or `nvim-cmp`) without `require`ing
+--- anything new, so follow-up completion commands from IntelliJ still work with external engines.
+--- @param mode string|nil current mode override for unit tests
+function M._trigger_suggest(mode)
+  if (mode or vim.fn.mode()):sub(1, 1) ~= 'i' then return end
+  if (require('intellij-lsp').config or {}).completion == true then
+    vim.lsp.completion.get()
+    return
+  end
+  local blink = package.loaded['blink.cmp']
+  if type(blink) == 'table' and type(blink.show) == 'function' then
+    blink.show()
+    return
+  end
+  local cmp = package.loaded['cmp']
+  if type(cmp) == 'table' and type(cmp.complete) == 'function' then
+    cmp.complete()
+  end
+end
+
 M.EDITOR_COMMANDS = {
-  ['editor.action.rename'] = function() vim.lsp.buf.rename() end,
-  ['editor.action.triggerSuggest'] = function()
-    -- The menu only makes sense in insert mode; after a normal-mode edit there is nothing to feed.
-    -- Only when the plugin runs Neovim's own completion (`completion = true`): otherwise the user's
-    -- completion plugin owns the menu, and Neovim's would open on top of it.
-    if (require('intellij-lsp').config or {}).completion ~= true then return end
-    if vim.fn.mode():sub(1, 1) == 'i' then vim.lsp.completion.get() end
+  -- Scoped to this server so multi-LSP buffers (e.g. copilot, null-ls, harper) do not open a
+  -- client-selection prompt right after "Introduce Variable" or "Extract Method".
+  ['editor.action.rename'] = function()
+    vim.lsp.buf.rename(nil, {
+      name = require('intellij-lsp.client').NAME,
+      bufnr = vim.api.nvim_get_current_buf(),
+    })
   end,
+  ['editor.action.triggerSuggest'] = function() M._trigger_suggest() end,
   ['editor.action.triggerParameterHints'] = function() vim.lsp.buf.signature_help() end,
 }
 

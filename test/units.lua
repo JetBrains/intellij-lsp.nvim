@@ -1828,9 +1828,9 @@ check('new shape sends nothing on dismissal', #executed == 0, vim.inspect(execut
 vim.ui.select = select_stub
 
 -- runEditorCommand: rename only when the notification names the current buffer.
-local renamed, sig_shown = 0, 0
+local renamed, rename_opts, sig_shown = 0, nil, 0
 local real_rename, real_sig = vim.lsp.buf.rename, vim.lsp.buf.signature_help
-vim.lsp.buf.rename = function() renamed = renamed + 1 end
+vim.lsp.buf.rename = function(_, opts) renamed = renamed + 1; rename_opts = opts end
 vim.lsp.buf.signature_help = function() sig_shown = sig_shown + 1 end
 local cur_buf = vim.api.nvim_create_buf(true, false)
 vim.api.nvim_buf_set_name(cur_buf, '/tmp/ijtest/src/main/java/com/example/Cur.java')
@@ -1839,6 +1839,8 @@ local other_buf = vim.api.nvim_create_buf(true, false)
 vim.api.nvim_buf_set_name(other_buf, '/tmp/ijtest/src/main/java/com/example/Other.java')
 
 check('rename runs for the current buffer', extensions.run_editor_command('editor.action.rename', vim.uri_from_bufnr(cur_buf)) and renamed == 1)
+check('rename scopes to the intellij client on the current buffer',
+  rename_opts and rename_opts.name == 'intellij' and rename_opts.bufnr == cur_buf, vim.inspect(rename_opts))
 check('rename is dropped for another buffer', not extensions.run_editor_command('editor.action.rename', vim.uri_from_bufnr(other_buf)) and renamed == 1)
 check('rename runs with no uri', extensions.run_editor_command('editor.action.rename', nil) and renamed == 2)
 check('unknown commands are ignored', not extensions.run_editor_command('editor.action.doSomethingNew', nil))
@@ -6975,6 +6977,31 @@ client.clamp_semantic_tokens({ data = vim.NIL }, st_buf)
 client.clamp_semantic_tokens({ data = { 0, 0, 536870911, 1, 0 } }, 999999)
 check('semanticTokens nil, vim.NIL and invalid bufnr pass through', true)
 vim.api.nvim_buf_delete(st_buf, { force = true })
+end)()
+
+-- extensions._trigger_suggest: delegates to loaded blink.cmp / nvim-cmp when completion = false.
+;(function()
+local extensions = require('intellij-lsp.extensions')
+local plugin = require('intellij-lsp')
+local saved_cfg = plugin.config
+local saved_blink, saved_cmp = package.loaded['blink.cmp'], package.loaded['cmp']
+local blink_calls, cmp_calls = 0, 0
+
+plugin.config = { completion = false }
+package.loaded['blink.cmp'] = { show = function() blink_calls = blink_calls + 1 end }
+package.loaded['cmp'] = { complete = function() cmp_calls = cmp_calls + 1 end }
+
+extensions._trigger_suggest('n')
+check('triggerSuggest does nothing outside insert mode', blink_calls == 0 and cmp_calls == 0)
+extensions._trigger_suggest('i')
+check('triggerSuggest invokes blink.cmp when loaded', blink_calls == 1 and cmp_calls == 0)
+
+package.loaded['blink.cmp'] = nil
+extensions._trigger_suggest('i')
+check('triggerSuggest falls back to nvim-cmp when loaded', cmp_calls == 1)
+
+package.loaded['blink.cmp'], package.loaded['cmp'] = saved_blink, saved_cmp
+plugin.config = saved_cfg
 end)()
 
 print(failures == 0 and '\nALL UNIT CHECKS PASSED' or ('\n' .. failures .. ' UNIT CHECK(S) FAILED'))
