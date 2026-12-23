@@ -173,6 +173,7 @@ require('intellij-lsp').setup({
   run = true,                     -- run the main class at the cursor (needs nvim-dap)
   test = true,                    -- run and debug tests: lenses, <leader>rt / :IntellijLspTestDebug, results (needs run)
   debug = true,                   -- debug sessions: :IntellijLspDebug, dap.continue() (needs run and nvim-dap; see Debugging)
+  save_before_run = true,         -- save modified project buffers before running, testing or debugging
 })
 ```
 

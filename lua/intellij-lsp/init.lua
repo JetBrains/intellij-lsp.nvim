@@ -148,6 +148,10 @@ local M = {}
 ---                                 offers (default true); needs `run`, and nvim-dap. Breakpoints,
 ---                                 stepping and the debugger UI are nvim-dap's and your own
 ---                                 (`:h intellij-lsp-debugging`)
+--- @field save_before_run boolean|nil
+---                                 write modified buffers belonging to the server before a run,
+---                                 test or debug launch, since the build tool compiles from disk
+---                                 (default true)
 
 --- @type IntellijLspConfig
 M.config = {}
@@ -840,6 +844,7 @@ function M.setup(opts)
     run = true,
     test = true,
     debug = true,
+    save_before_run = true,
   }, opts)
   M.config.server_path = expand(M.config.server_path)
   M.config.default_sdk = expand(M.config.default_sdk)

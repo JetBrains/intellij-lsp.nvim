@@ -577,6 +577,12 @@ debug
     UI are nvim-dap's or a UI plugin's; map them yourself
     (|intellij-lsp-debugging|). Needs `run` and nvim-dap. Default: true.
 
+save_before_run
+    Write modified buffers attached to the server before a run, test or
+    debug launch. The server's build tool compiles from disk, so unsaved
+    edits would otherwise be left out of the build. Set false to manage
+    writes yourself. Default: true.
+
 ==============================================================================
 5. Commands                                            *intellij-lsp-commands*
 
