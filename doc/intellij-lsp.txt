@@ -530,6 +530,22 @@ file_templates                                    *intellij-lsp-file_templates*
     `${NAME}` and `${PACKAGE_NAME}`, and `|` marks where the cursor ends.
     `:IntellijLspFileTemplate` opens the picker by hand. Default: true.
 
+    File explorers (neo-tree, nvim-tree, oil.nvim) create an empty file on
+    disk before opening it, so Neovim fires |BufReadPost| instead of
+    |BufNewFile|. Call `require('intellij-lsp.templates').mark_new(path)`
+    from the explorer's file-created hook; the picker then opens the next
+    time the marked file is opened and focused (for example, in neo-tree): >lua
+
+        event_handlers = {
+          {
+            event = 'file_added',
+            handler = function(path)
+              require('intellij-lsp.templates').mark_new(path)
+            end,
+          },
+        }
+<
+
 intellij_extensions                          *intellij-lsp-intellij_extensions*
     Opt into the `intellij/` protocol extensions. Without them the server
     drops every quick fix that copies to the clipboard, offers variants,

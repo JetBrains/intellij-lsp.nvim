@@ -6977,5 +6977,79 @@ check('semanticTokens nil, vim.NIL and invalid bufnr pass through', true)
 vim.api.nvim_buf_delete(st_buf, { force = true })
 end)()
 
+-- templates.mark_new: handles 0-byte files created externally (e.g. by a file explorer).
+;(function()
+local templates = require('intellij-lsp.templates')
+local plugin = require('intellij-lsp')
+local saved_cfg = plugin.config
+local dir = vim.fn.tempname()
+vim.fn.mkdir(dir, 'p')
+local empty_path = dir .. '/Empty.java'
+local filled_path = dir .. '/Filled.java'
+vim.fn.writefile({}, empty_path)
+vim.fn.writefile({ 'class Filled {}' }, filled_path)
+
+plugin.config = { file_templates = false }
+check('templates.mark_new returns false when file_templates = false', not templates.mark_new(empty_path))
+
+plugin.config = { file_templates = true }
+check('templates.mark_new accepts a 0-byte file', templates.mark_new(empty_path))
+check('templates.mark_new rejects a non-empty file', not templates.mark_new(filled_path))
+check('templates.mark_new rejects a directory', not templates.mark_new(dir))
+check('templates.mark_new rejects a path whose parent dir does not exist',
+  not templates.mark_new(dir .. '/missing/Nope.java'))
+
+local b = vim.fn.bufadd(empty_path)
+vim.fn.bufload(b)
+vim.bo[b].filetype = 'java'
+check('templates.is_empty_new_file sees marked external empty file', templates.is_empty_new_file(b))
+
+-- Background attach: attaching while another buffer is current keeps the mark for BufEnter.
+local other = vim.api.nvim_create_buf(true, true)
+vim.api.nvim_set_current_buf(other)
+local prompted = 0
+local saved_prompt = templates.prompt
+templates.prompt = function() prompted = prompted + 1 end
+templates.on_attach({}, b, {})
+vim.wait(100, function() return prompted > 0 end)
+check('templates.on_attach skips prompting while buffer is not current', prompted == 0)
+check('templates.on_attach keeps pending mark after background attach', templates.is_empty_new_file(b))
+
+-- Switching to the buffer then prompts once and consumes the mark.
+vim.api.nvim_set_current_buf(b)
+templates.on_attach({}, b, {})
+vim.wait(100, function() return prompted == 1 end)
+check('templates.on_attach prompts once when buffer becomes current', prompted == 1)
+check('templates.on_attach clears the pending mark after prompting', not templates.is_empty_new_file(b))
+
+-- Pre-creation mark (and relative / symlinked parent dir when supported by the OS).
+local pre_path = dir .. '/Later.java'
+local mark_target = pre_path
+local link_dir = vim.fn.tempname()
+local linked = vim.uv.fs_symlink(dir, link_dir, { dir = true })
+if linked then
+  mark_target = link_dir .. '/Later.java'
+end
+check('templates.mark_new accepts a not-yet-created file in an existing dir', templates.mark_new(mark_target))
+vim.fn.writefile({}, pre_path)
+local b2 = vim.fn.bufadd(pre_path)
+vim.fn.bufload(b2)
+vim.bo[b2].filetype = 'java'
+check('templates.is_empty_new_file matches pre-created/symlinked mark once opened',
+  templates.is_empty_new_file(b2))
+vim.api.nvim_set_current_buf(b2)
+templates.on_attach({}, b2, {})
+vim.wait(100, function() return prompted == 2 end)
+check('templates.on_attach prompts for pre-created/symlinked marked file', prompted == 2)
+
+templates.prompt = saved_prompt
+plugin.config = saved_cfg
+vim.api.nvim_buf_delete(b, { force = true })
+vim.api.nvim_buf_delete(b2, { force = true })
+vim.api.nvim_buf_delete(other, { force = true })
+if linked and not vim.uv.fs_unlink(link_dir) then vim.uv.fs_rmdir(link_dir) end
+vim.fn.delete(dir, 'rf')
+end)()
+
 print(failures == 0 and '\nALL UNIT CHECKS PASSED' or ('\n' .. failures .. ' UNIT CHECK(S) FAILED'))
 vim.cmd(failures == 0 and 'qa!' or 'cq!')

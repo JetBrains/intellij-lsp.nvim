@@ -13,6 +13,12 @@
 --- the file has to exist on disk before the request. A new buffer in Neovim has no file until it is
 --- written, which is why the empty file is written first, right after the user picks a template,
 --- and never before: dismissing the picker leaves an unsaved empty buffer and no stray file.
+---
+--- File explorers (neo-tree, nvim-tree, oil.nvim) work the other way round: they create the empty
+--- file on disk before Neovim opens it, so Neovim fires `BufReadPost` / `BufEnter` instead of
+--- `BufNewFile` (and dismissing the picker leaves that empty file on disk). Explorers can register
+--- such paths with `mark_new()`, which `BufEnter` and `on_attach` pick up once the buffer is open
+--- and current.
 
 local M = {}
 
@@ -165,16 +171,60 @@ function M.prompt(client, bufnr, cfg)
   end)
 end
 
+--- Paths marked as newly created outside `:edit` (e.g. by a file explorer such as neo-tree,
+--- nvim-tree or oil.nvim, which writes an empty file on disk before opening it so Neovim fires
+--- `BufReadPost` rather than `BufNewFile`). Keyed by normalized realpath.
+--- @type table<string, true>
+local pending = {}
+
+--- Resolves `path` to a canonical forward-slash key so pre-creation marks and opened buffers match
+--- across relative paths, symlinks (e.g. macOS `/var` -> `/private/var`), and Windows separators.
+--- Returns nil when neither the file nor its parent directory exists.
+--- @param path string
+--- @return string|nil
+local function path_key(path)
+  local abs = vim.fn.fnamemodify(path, ':p')
+  local real = vim.uv.fs_realpath(abs)
+  if real then return vim.fs.normalize(real) end
+  local dir = vim.uv.fs_realpath(vim.fs.dirname(abs))
+  if dir then return vim.fs.normalize(vim.fs.joinpath(dir, vim.fs.basename(abs))) end
+  return nil
+end
+
+--- Marks an empty file created outside `:edit` so the template picker opens when its buffer
+--- attaches. Intended for file-explorer hooks such as neo-tree's `file_added` event.
+---
+--- Ignores non-empty files, directories, and paths whose parent directory does not exist.
+--- @param path string
+--- @return boolean marked
+function M.mark_new(path)
+  if (require('intellij-lsp').config or {}).file_templates == false then return false end
+  if type(path) ~= 'string' or path == '' then return false end
+  local stat = vim.uv.fs_stat(path)
+  if stat and (stat.type ~= 'file' or stat.size ~= 0) then return false end
+  local key = path_key(path)
+  if not key then return false end
+  pending[key] = true
+  return true
+end
+
 --- Whether the buffer is a new file with nothing in it yet.
 --- @param bufnr integer
 --- @return boolean
 function M.is_empty_new_file(bufnr)
-  if not vim.b[bufnr].intellij_lsp_new_file then return false end
+  local marked = vim.b[bufnr].intellij_lsp_new_file
+  if not marked and next(pending) ~= nil then
+    local name = vim.api.nvim_buf_get_name(bufnr)
+    local key = name ~= '' and path_key(name) or nil
+    marked = key ~= nil and pending[key]
+  end
+  if not marked then return false end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   return #lines <= 1 and (lines[1] or '') == ''
 end
 
---- Called from `on_attach`, and from BufNewFile: a flagged buffer, still empty, gets the picker.
+--- Called from `on_attach`, and from BufNewFile/BufEnter: a flagged buffer, still empty, gets the
+--- picker.
 ---
 --- The request needs an attached client, and which of the two events comes second depends on the
 --- server. Filetype detection runs in its own, earlier BufNewFile handler, so FileType fires before
@@ -186,12 +236,27 @@ end
 --- @param bufnr integer
 --- @param cfg table
 function M.on_attach(client, bufnr, cfg)
-  if not M.is_empty_new_file(bufnr) then return end
-  vim.b[bufnr].intellij_lsp_new_file = nil
+  local key
+  if next(pending) ~= nil then
+    local name = vim.api.nvim_buf_get_name(bufnr)
+    key = name ~= '' and path_key(name) or nil
+  end
+  if not M.is_empty_new_file(bufnr) then
+    if key then pending[key] = nil end
+    return
+  end
   -- Deferred past the attach: the picker on top of a buffer that is still being drawn reads as a
-  -- glitch, and the server has not seen `didOpen` yet at this point.
+  -- glitch, and the server has not seen `didOpen` yet at this point. Clear the mark only once we
+  -- are actually prompting (or if the buffer is no longer empty), so a background attach can still
+  -- prompt on the next BufEnter.
   vim.schedule(function()
-    if vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_get_current_buf() == bufnr then
+    if not vim.api.nvim_buf_is_valid(bufnr) or vim.api.nvim_get_current_buf() ~= bufnr then
+      return
+    end
+    local still_empty = M.is_empty_new_file(bufnr)
+    vim.b[bufnr].intellij_lsp_new_file = nil
+    if key then pending[key] = nil end
+    if still_empty then
       M.prompt(client, bufnr, cfg)
     end
   end)
@@ -212,6 +277,23 @@ function M.setup_autocmd(group, filetypes, cfg)
     desc = 'IntelliJ: remember that this buffer is a new file',
     callback = function(args)
       vim.b[args.buf].intellij_lsp_new_file = true
+      local attached = vim.lsp.get_clients({ bufnr = args.buf, name = require('intellij-lsp.client').NAME })[1]
+      if attached then M.on_attach(attached, args.buf, cfg or {}) end
+    end,
+  })
+  -- Files created on disk by a file explorer and registered via `mark_new()` fire `BufReadPost` /
+  -- `BufEnter` rather than `BufNewFile`.
+  vim.api.nvim_create_autocmd('BufEnter', {
+    group = group,
+    pattern = patterns,
+    desc = 'IntelliJ: offer a file template for files marked with templates.mark_new()',
+    callback = function(args)
+      if not vim.b[args.buf].intellij_lsp_new_file then
+        if next(pending) == nil then return end
+        local name = vim.api.nvim_buf_get_name(args.buf)
+        local key = name ~= '' and path_key(name) or nil
+        if not key or not pending[key] then return end
+      end
       local attached = vim.lsp.get_clients({ bufnr = args.buf, name = require('intellij-lsp.client').NAME })[1]
       if attached then M.on_attach(attached, args.buf, cfg or {}) end
     end,
