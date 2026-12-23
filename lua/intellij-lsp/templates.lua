@@ -171,23 +171,33 @@ end
 --- @type table<string, true>
 local pending = {}
 
+--- Resolves `path` to a canonical forward-slash key so pre-creation marks and opened buffers match
+--- across relative paths, symlinks (e.g. macOS `/var` -> `/private/var`), and Windows separators.
+--- Returns nil when neither the file nor its parent directory exists.
 --- @param path string
---- @return string
+--- @return string|nil
 local function path_key(path)
-  return vim.uv.fs_realpath(path) or vim.fs.normalize(path)
+  local abs = vim.fn.fnamemodify(path, ':p')
+  local real = vim.uv.fs_realpath(abs)
+  if real then return vim.fs.normalize(real) end
+  local dir = vim.uv.fs_realpath(vim.fs.dirname(abs))
+  if dir then return vim.fs.normalize(vim.fs.joinpath(dir, vim.fs.basename(abs))) end
+  return nil
 end
 
 --- Marks an empty file created outside `:edit` so the template picker opens when its buffer
 --- attaches. Intended for file-explorer hooks such as neo-tree's `file_added` event.
 ---
---- Ignores non-empty files and directories so existing files are never prompted.
+--- Ignores non-empty files, directories, and paths whose parent directory does not exist.
 --- @param path string
 --- @return boolean marked
 function M.mark_new(path)
   if type(path) ~= 'string' or path == '' then return false end
   local stat = vim.uv.fs_stat(path)
   if stat and (stat.type ~= 'file' or stat.size ~= 0) then return false end
-  pending[path_key(path)] = true
+  local key = path_key(path)
+  if not key then return false end
+  pending[key] = true
   return true
 end
 
@@ -196,7 +206,8 @@ end
 --- @return boolean
 function M.is_empty_new_file(bufnr)
   local name = vim.api.nvim_buf_get_name(bufnr)
-  local marked = vim.b[bufnr].intellij_lsp_new_file or (name ~= '' and pending[path_key(name)])
+  local key = name ~= '' and path_key(name) or nil
+  local marked = vim.b[bufnr].intellij_lsp_new_file or (key ~= nil and pending[key])
   if not marked then return false end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   return #lines <= 1 and (lines[1] or '') == ''
@@ -259,7 +270,8 @@ function M.setup_autocmd(group, filetypes, cfg)
     desc = 'IntelliJ: offer a file template for files marked with templates.mark_new()',
     callback = function(args)
       local name = vim.api.nvim_buf_get_name(args.buf)
-      if name == '' or not pending[path_key(name)] then return end
+      local key = name ~= '' and path_key(name) or nil
+      if not key or not pending[key] then return end
       local attached = vim.lsp.get_clients({ bufnr = args.buf, name = require('intellij-lsp.client').NAME })[1]
       if attached then M.on_attach(attached, args.buf, cfg or {}) end
     end,
