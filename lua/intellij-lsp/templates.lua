@@ -13,6 +13,12 @@
 --- the file has to exist on disk before the request. A new buffer in Neovim has no file until it is
 --- written, which is why the empty file is written first, right after the user picks a template,
 --- and never before: dismissing the picker leaves an unsaved empty buffer and no stray file.
+---
+--- File explorers (neo-tree, nvim-tree, oil.nvim) work the other way round: they create the empty
+--- file on disk before Neovim opens it, so Neovim fires `BufReadPost` / `BufEnter` instead of
+--- `BufNewFile` (and dismissing the picker leaves that empty file on disk). Explorers can register
+--- such paths with `mark_new()`, which `BufEnter` and `on_attach` pick up once the buffer is open
+--- and current.
 
 local M = {}
 
