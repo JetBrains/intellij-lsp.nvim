@@ -787,6 +787,7 @@ function M.run(args, opts)
   if not args or not args.testId or not args.uri then return end
   local c = run_mod._launch_client(args.uri, opts)
   if not c then return end
+  if not run_mod._save_before_launch(c, args.uri) then return end
   if busy() then
     vim.notify('IntelliJ LSP: a test run is already in progress; <C-c> in the output panel stops it.',
       vim.log.levels.WARN)

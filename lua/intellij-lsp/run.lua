@@ -217,9 +217,46 @@ end
 --- @param no_debug boolean
 --- @param opts { client: vim.lsp.Client|nil, tool: string|nil }|nil `client` is the server to launch
 ---   on, by default the one whose project contains `uri`
+--- Saves modified source buffers owned by `client` (plus the target `uri`'s buffer) before the
+--- build tool compiles from disk.
+---
+--- The server builds via Maven/Gradle/Bazel from the filesystem, not from unsaved LSP buffer text,
+--- so launching with a modified buffer would otherwise compile and run stale code silently.
+--- Respects `save_before_run = false` for users who manage writes themselves.
+--- @param client vim.lsp.Client
+--- @param uri string|nil
+--- @return boolean ok false when a write failed and the launch should stop
+function M._save_before_launch(client, uri)
+  if (require('intellij-lsp').config or {}).save_before_run == false then return true end
+  local targets, seen = {}, {}
+  local function add(bufnr)
+    if not bufnr or seen[bufnr] or not vim.api.nvim_buf_is_valid(bufnr) then return end
+    if not vim.api.nvim_buf_is_loaded(bufnr) then return end
+    if vim.bo[bufnr].buftype ~= '' or not vim.bo[bufnr].modified then return end
+    if vim.api.nvim_buf_get_name(bufnr) == '' then return end
+    seen[bufnr] = true
+    targets[#targets + 1] = bufnr
+  end
+  if uri then add(vim.fn.bufnr(vim.uri_to_fname(uri))) end
+  for bufnr in pairs(client and client.attached_buffers or {}) do add(bufnr) end
+
+  for _, bufnr in ipairs(targets) do
+    local ok, err = pcall(vim.api.nvim_buf_call, bufnr, function() vim.cmd('silent update') end)
+    if not ok then
+      vim.notify(
+        ('IntelliJ LSP: could not save %s before launch: %s'):format(vim.api.nvim_buf_get_name(bufnr), tostring(err)),
+        vim.log.levels.ERROR
+      )
+      return false
+    end
+  end
+  return true
+end
+
 local function launch(main_class, uri, no_debug, opts)
   local c = M._launch_client(uri, opts)
   if not c then return end
+  if not M._save_before_launch(c, uri) then return end
   M._dap_run(c, {
     name = main_class,
     mainClass = main_class,

@@ -6977,5 +6977,49 @@ check('semanticTokens nil, vim.NIL and invalid bufnr pass through', true)
 vim.api.nvim_buf_delete(st_buf, { force = true })
 end)()
 
+-- save_before_run: writes modified project buffers before launching, respects save_before_run = false.
+;(function()
+local run = require('intellij-lsp.run')
+local plugin = require('intellij-lsp')
+local saved_cfg = plugin.config
+local dir = vim.fn.tempname()
+vim.fn.mkdir(dir, 'p')
+local p1 = dir .. '/Main.java'
+local p2 = dir .. '/Helper.java'
+vim.fn.writefile({ 'class Main {}' }, p1)
+vim.fn.writefile({ 'class Helper {}' }, p2)
+
+local b1 = vim.fn.bufadd(p1)
+vim.fn.bufload(b1)
+local b2 = vim.fn.bufadd(p2)
+vim.fn.bufload(b2)
+local scratch = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { 'unsaved scratch' })
+
+local fake_client = { attached_buffers = { [b1] = true, [b2] = true, [scratch] = true } }
+vim.api.nvim_buf_set_lines(b1, 0, -1, false, { 'class Main { int a = 1; }' })
+vim.api.nvim_buf_set_lines(b2, 0, -1, false, { 'class Helper { int b = 2; }' })
+
+plugin.config = { save_before_run = false }
+check('save_before_run = false leaves buffers dirty',
+  run._save_before_launch(fake_client, vim.uri_from_fname(p1))
+  and vim.bo[b1].modified and vim.bo[b2].modified)
+
+plugin.config = { save_before_run = true }
+check('save_before_run = true returns true and writes modified buffers',
+  run._save_before_launch(fake_client, vim.uri_from_fname(p1))
+  and not vim.bo[b1].modified and not vim.bo[b2].modified)
+check('save_before_run wrote Main.java to disk',
+  vim.fn.readfile(p1)[1] == 'class Main { int a = 1; }')
+check('save_before_run wrote attached Helper.java to disk',
+  vim.fn.readfile(p2)[1] == 'class Helper { int b = 2; }')
+
+plugin.config = saved_cfg
+vim.api.nvim_buf_delete(b1, { force = true })
+vim.api.nvim_buf_delete(b2, { force = true })
+vim.api.nvim_buf_delete(scratch, { force = true })
+vim.fn.delete(dir, 'rf')
+end)()
+
 print(failures == 0 and '\nALL UNIT CHECKS PASSED' or ('\n' .. failures .. ' UNIT CHECK(S) FAILED'))
 vim.cmd(failures == 0 and 'qa!' or 'cq!')
